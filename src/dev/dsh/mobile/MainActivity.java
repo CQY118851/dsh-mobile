@@ -1,0 +1,2010 @@
+package dev.dsh.mobile;
+
+import android.app.Activity;
+import android.app.AlertDialog;
+import android.app.Dialog;
+import android.content.ClipData;
+import android.content.ContentValues;
+import android.content.DialogInterface;
+import android.content.Intent;
+import android.graphics.Bitmap;
+import android.graphics.Canvas;
+import android.graphics.Color;
+import android.net.Uri;
+import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
+import android.os.Message;
+import android.provider.MediaStore;
+import android.util.Log;
+import android.view.View;
+import android.view.ViewGroup;
+import android.view.WindowManager;
+import android.webkit.ValueCallback;
+import android.webkit.WebChromeClient;
+import android.webkit.WebResourceRequest;
+import android.webkit.WebSettings;
+import android.webkit.WebView;
+import android.webkit.WebViewClient;
+import android.webkit.JavascriptInterface;
+import android.widget.AdapterView;
+import android.widget.ArrayAdapter;
+import android.widget.Button;
+import android.widget.FrameLayout;
+import android.widget.LinearLayout;
+import android.widget.ListView;
+import android.widget.TextView;
+import android.widget.Toast;
+
+import java.io.BufferedReader;
+import java.io.BufferedInputStream;
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.FileOutputStream;
+import java.io.InputStream;
+import java.io.InputStreamReader;
+import java.io.OutputStream;
+import java.net.InetSocketAddress;
+import java.net.Socket;
+import java.net.URL;
+import java.net.URLEncoder;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.List;
+import java.util.Map;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipInputStream;
+import java.util.zip.ZipOutputStream;
+import org.json.JSONArray;
+import org.json.JSONObject;
+import org.json.JSONTokener;
+
+public class MainActivity extends Activity {
+    static final String TAG = "DSHMobile";
+    static final int PORT = 38471;
+    static final int REQ_FILE = 1001;
+    static final int REQ_CAMERA = 1002;
+    static MainActivity current = null;
+
+    WebView web;
+    TextView status;
+    View startShell;
+    File filesDir;
+    File nativeDir;
+    Process engine;
+    static final String SPLASH_HTML = "<!doctype html><html><head><meta name='viewport' content='width=device-width,initial-scale=1'>"
+        + "<style>html,body{height:100%;margin:0;background:#f6f7f9;font-family:sans-serif;display:flex;align-items:center;justify-content:center}"
+        + ".box{text-align:center}.logo{width:64px;height:64px;border-radius:16px;background:#4d6bfe;color:#fff;font:700 30px sans-serif;display:flex;align-items:center;justify-content:center;margin:0 auto 18px}"
+        + ".t{font-size:19px;color:#1f2328;font-weight:600}.s{margin-top:10px;color:#8a8f98;font-size:13px}"
+        + ".spin{width:22px;height:22px;border:3px solid #dfe3ea;border-top-color:#4d6bfe;border-radius:50%;margin:22px auto 0;animation:r .9s linear infinite}@keyframes r{to{transform:rotate(360deg)}}</style></head>"
+        + "<body><div class='box'><div class='logo'>D</div><div class='t'>DSH Mobile</div><div class='s'>正在启动本地引擎…</div><div class='spin'></div>"
+        + "<div class='s' style='margin-top:26px'>首次冷启动约需几秒；关闭电池优化后再次打开可秒开</div></div></body></html>";
+    ValueCallback<Uri[]> fileCallback;
+    WebChromeClient.FileChooserParams fileChooserParams;
+    ArrayList<Uri> cameraUris = new ArrayList<Uri>();
+    Uri currentCameraUri;
+    DeviceBridge deviceBridge;
+    Dialog loginDialog;
+    WebView loginWeb;
+    String loginPageUrl;
+    String loginQrUrl;
+    volatile boolean engineStopping = false;
+    volatile boolean pendingHomeCheck = false;
+    volatile int myDisplayId = 0;
+    LinearLayout toolsBar;
+    static volatile boolean engineAlive = false;
+    int autoRestarts = 0;
+    long lastBackPress = 0;
+
+    void dlog(String s) {
+        try { appendLine(new File(getExternalFilesDir(null), "webview-debug.log"), s); } catch (Throwable t) {}
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        try { if (getDisplay() != null) myDisplayId = getDisplay().getDisplayId(); } catch (Throwable t) {}
+    }
+
+    @Override
+    protected void onCreate(Bundle savedInstanceState) {
+        super.onCreate(savedInstanceState);
+        try { if (getDisplay() != null) myDisplayId = getDisplay().getDisplayId(); } catch (Throwable t) {}
+        current = this;
+        getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
+        filesDir = getFilesDir();
+        nativeDir = new File(getApplicationInfo().nativeLibraryDir);
+        try {
+            // A leftover platform.deepseek.com login cookie makes the auth page show the old account
+            // (no QR code). Start each launch with clean WebView cookies so the login page shows the
+            // phone / WeChat-QR login methods.
+            android.webkit.CookieManager cm = android.webkit.CookieManager.getInstance();
+            cm.removeAllCookies(null);
+            cm.flush();
+        } catch (Throwable t) {}
+
+        FrameLayout root = new FrameLayout(this);
+        web = new WebView(this);
+        WebSettings s = web.getSettings();
+        s.setJavaScriptEnabled(true);
+        s.setDomStorageEnabled(true);
+        s.setDatabaseEnabled(true);
+        s.setAllowFileAccess(true);
+        s.setAllowContentAccess(true);
+        s.setMediaPlaybackRequiresUserGesture(false);
+        s.setMixedContentMode(WebSettings.MIXED_CONTENT_ALWAYS_ALLOW);
+        s.setSupportMultipleWindows(true);
+        s.setJavaScriptCanOpenWindowsAutomatically(true);
+        s.setSupportZoom(false);
+        s.setBuiltInZoomControls(false);
+        s.setDisplayZoomControls(false);
+        s.setUserAgentString(s.getUserAgentString() + " DSHMobile/1.0");
+        web.setBackgroundColor(Color.WHITE);
+        try { WebView.setWebContentsDebuggingEnabled(true); } catch (Throwable t) {}
+        web.setWebViewClient(new WebViewClient() {
+            @Override
+            public void onPageFinished(WebView view, String url) {
+                injectWindowOpen(view);
+                applyAiButtons();
+                injectSettingsIntercept(view);
+                injectRightTools(view);
+                applyThinkExpand(view);
+                String h = url == null ? "" : url;
+                String lip = lanIp();
+                boolean enginePage = h.contains("127.0.0.1:" + PORT) || h.contains("localhost:" + PORT) || (lip != null && h.contains(lip + ":" + PORT));
+                if (enginePage) { hideStartShell(); if (pendingHomeCheck) { pendingHomeCheck = false; ensureHomePage(view); } }
+            }
+            @Override
+            public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
+                Uri u = request.getUrl();
+                String scheme = u.getScheme();
+                String host = u.getHost();
+                if ("http".equals(scheme) || "https".equals(scheme)) {
+                    if ("127.0.0.1".equals(host) || "localhost".equals(host)) return false;
+                    String lip = lanIp();
+                    if (lip != null && lip.equals(host)) return false;
+                    try { startActivity(new Intent(Intent.ACTION_VIEW, u)); return true; } catch (Throwable t) { return false; }
+                }
+                try { startActivity(new Intent(Intent.ACTION_VIEW, u)); return true; } catch (Throwable t) { return false; }
+            }
+        });
+        web.setWebChromeClient(new WebChromeClient() {
+            @Override
+            public boolean onConsoleMessage(android.webkit.ConsoleMessage cm) {
+                dlog("console: " + cm.message() + " @" + cm.lineNumber());
+                return true;
+            }
+            @Override
+            public boolean onCreateWindow(WebView view, boolean isDialog, boolean isUserGesture, Message resultMsg) {
+                dlog("onCreateWindow called resultMsg=" + resultMsg);
+                try {
+                    WebView popup = createLoginWebView();
+                    if (resultMsg != null && resultMsg.obj instanceof WebView.WebViewTransport) {
+                        WebView.WebViewTransport transport = (WebView.WebViewTransport) resultMsg.obj;
+                        transport.setWebView(popup);
+                        resultMsg.sendToTarget();
+                    }
+                    dlog("onCreateWindow done");
+                    return true;
+                } catch (Throwable t) {
+                    dlog("onCreateWindow failed: " + t);
+                    Log.e(TAG, "onCreateWindow failed", t);
+                    return false;
+                }
+            }
+            @Override
+            public void onCloseWindow(WebView window) {
+                if (window == loginWeb) dismissLoginDialog();
+            }
+            @Override
+            public boolean onShowFileChooser(WebView view, ValueCallback<Uri[]> callback, WebChromeClient.FileChooserParams params) {
+                if (fileCallback != null) fileCallback.onReceiveValue(null);
+                fileCallback = callback;
+                fileChooserParams = params;
+                cameraUris.clear();
+                currentCameraUri = null;
+                AlertDialog.Builder b = new AlertDialog.Builder(MainActivity.this);
+                b.setTitle("添加图片 / 文件");
+                b.setItems(new String[]{"拍照（可连续拍多张）", "从相册 / 文件选择（可多选）"}, new DialogInterface.OnClickListener() {
+                    @Override public void onClick(DialogInterface d, int which) {
+                        if (which == 0) startCameraShot(); else startDocumentPicker();
+                    }
+                });
+                b.setOnCancelListener(new DialogInterface.OnCancelListener() {
+                    @Override public void onCancel(DialogInterface d) { finishFileChoice(null); }
+                });
+                b.show();
+                return true;
+            }
+        });
+
+        float dens = getResources().getDisplayMetrics().density;
+        int scrW = getResources().getDisplayMetrics().widthPixels;
+        status = new TextView(this);
+        status.setTextColor(0xFFFFFFFF);
+        android.graphics.drawable.GradientDrawable sBg = new android.graphics.drawable.GradientDrawable();
+        sBg.setColor(0xCC1F2328);
+        sBg.setCornerRadius(18 * dens);
+        status.setBackground(sBg);
+        status.setTextSize(13);
+        status.setPadding((int) (16 * dens), (int) (10 * dens), (int) (16 * dens), (int) (10 * dens));
+        status.setMaxWidth((int) (scrW * 0.9f));
+        status.setText("正在启动 DeepSeek Harness…");
+        status.setVisibility(View.VISIBLE);
+
+        root.addView(web, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        startShell = buildStartShell();
+        if (startShell != null) root.addView(startShell, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        FrameLayout.LayoutParams slp = new FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        slp.gravity = android.view.Gravity.TOP | android.view.Gravity.CENTER_HORIZONTAL;
+        slp.topMargin = (int) (24 * dens);
+        root.addView(status, slp);
+        TextView gearBtn = new TextView(this);
+        gearBtn.setText("⚙");
+        gearBtn.setTextSize(18);
+        gearBtn.setTextColor(0xFFFFFFFF);
+        gearBtn.setGravity(android.view.Gravity.CENTER);
+        android.graphics.drawable.GradientDrawable gBg = new android.graphics.drawable.GradientDrawable();
+        gBg.setShape(android.graphics.drawable.GradientDrawable.OVAL);
+        gBg.setColor(0xAA111111);
+        gearBtn.setBackground(gBg);
+        int gsz = (int) (42 * dens);
+        FrameLayout.LayoutParams glp = new FrameLayout.LayoutParams(gsz, gsz);
+        glp.gravity = android.view.Gravity.END | android.view.Gravity.CENTER_VERTICAL;
+        glp.rightMargin = (int) (2 * dens);
+        gearBtn.setAlpha(0.75f);
+        gearBtn.setOnClickListener(new View.OnClickListener() { @Override public void onClick(View v) { startActivity(new Intent(MainActivity.this, SettingsActivity.class)); } });
+        // Settings entry lives in the web sidebar now (injectSidebarSettings); no floating gear.
+        root.setOnApplyWindowInsetsListener(new View.OnApplyWindowInsetsListener() {
+            @Override public android.view.WindowInsets onApplyWindowInsets(View v, android.view.WindowInsets in) {
+                android.graphics.Insets i = in.getInsets(android.view.WindowInsets.Type.systemBars() | android.view.WindowInsets.Type.displayCutout());
+                v.setPadding(i.left, i.top, i.right, i.bottom);
+                return in;
+            }
+        });
+        try {
+            if (android.os.Build.VERSION.SDK_INT >= 30) {
+                android.view.WindowInsetsController c = getWindow().getInsetsController();
+                if (c != null) c.setSystemBarsAppearance(
+                        android.view.WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS | android.view.WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS,
+                        android.view.WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS | android.view.WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS);
+            }
+        } catch (Throwable t) {}
+        setContentView(root);
+        try { web.setBackgroundColor(0xFFFFFFFF); } catch (Throwable t) {}
+
+        try { web.addJavascriptInterface(new LoginBridge(), "DSHMobile"); } catch (Throwable t) { dlog("addJavascriptInterface failed: " + t); }
+
+        deviceBridge = new DeviceBridge(this);
+        deviceBridge.initShizuku();
+        deviceBridge.start();
+        try {
+            startForegroundService(new Intent(this, EngineService.class));
+        } catch (Throwable t) { Log.w(TAG, "start service: " + t); }
+        startEngineThread();
+        try {
+            if (android.os.Build.VERSION.SDK_INT >= 33) {
+                getOnBackInvokedDispatcher().registerOnBackInvokedCallback(
+                        android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT,
+                        new android.window.OnBackInvokedCallback() {
+                            @Override public void onBackInvoked() { handleBack(); }
+                        });
+            }
+        } catch (Throwable t) {}
+        try {
+            final File ob = new File(filesDir, ".onboarded");
+            if (!ob.exists()) {
+                new Handler(Looper.getMainLooper()).postDelayed(new Runnable() {
+                    @Override public void run() { showOnboarding(); }
+                }, 1500);
+            }
+        } catch (Throwable t) {}
+        try {
+            new Thread(new Runnable() { @Override public void run() {
+                try {
+                    if (!DshAccessibilityService.isRunning() && deviceBridge != null && deviceBridge.shizukuGranted()) {
+                        String r = deviceBridge.autoEnableAccessibility();
+                        dlog("auto a11y: " + r);
+                    }
+                } catch (Throwable t) {}
+            } }, "dsh-a11y-auto").start();
+        } catch (Throwable t) {}
+    }
+
+    View buildStartShell() {
+        try {
+            float d = getResources().getDisplayMetrics().density;
+            FrameLayout rootV = new FrameLayout(this);
+            rootV.setBackgroundColor(0xFFFFFFFF);
+            rootV.setClickable(true);
+            LinearLayout col = new LinearLayout(this);
+            col.setOrientation(LinearLayout.VERTICAL);
+            // top bar: ≡ on the left, 3 tool glyphs + right-panel toggle on the right (like the official welcome page)
+            LinearLayout top = new LinearLayout(this);
+            top.setOrientation(LinearLayout.HORIZONTAL);
+            top.setGravity(android.view.Gravity.CENTER_VERTICAL);
+            top.setPadding((int) (16 * d), (int) (12 * d), (int) (12 * d), (int) (6 * d));
+            TextView ham = new TextView(this);
+            ham.setText("≡");
+            ham.setTextColor(0xFF2B2F36);
+            ham.setTextSize(22);
+            ham.setPadding((int) (4 * d), 0, (int) (4 * d), 0);
+            top.addView(ham);
+            View sp = new View(this);
+            top.addView(sp, new LinearLayout.LayoutParams(0, 1, 1));
+            String[] glyphs = new String[]{"▤", ">_", "⋯", "◫"};
+            for (int gi = 0; gi < glyphs.length; gi++) {
+                TextView g = new TextView(this);
+                g.setText(glyphs[gi]);
+                g.setTextColor(0xFF5B6270);
+                g.setTextSize(gi == 1 ? 12 : 16);
+                g.setGravity(android.view.Gravity.CENTER);
+                int gsz = (int) (34 * d);
+                top.addView(g, new LinearLayout.LayoutParams(gsz, gsz));
+            }
+            col.addView(top);
+            // center: brand + loading line
+            LinearLayout center = new LinearLayout(this);
+            center.setOrientation(LinearLayout.VERTICAL);
+            center.setGravity(android.view.Gravity.CENTER_HORIZONTAL);
+            col.addView(center, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1));
+            center.addView(new View(this), new LinearLayout.LayoutParams(1, 0, 1));
+            LinearLayout brand = new LinearLayout(this);
+            brand.setOrientation(LinearLayout.HORIZONTAL);
+            brand.setGravity(android.view.Gravity.CENTER_VERTICAL);
+            TextView logo = new TextView(this);
+            logo.setText("D");
+            logo.setTextColor(0xFFFFFFFF);
+            logo.setTextSize(18);
+            logo.getPaint().setFakeBoldText(true);
+            logo.setGravity(android.view.Gravity.CENTER);
+            android.graphics.drawable.GradientDrawable lbg = new android.graphics.drawable.GradientDrawable();
+            lbg.setShape(android.graphics.drawable.GradientDrawable.RECTANGLE);
+            lbg.setCornerRadius(10 * d);
+            lbg.setColor(0xFF4D6BFE);
+            logo.setBackground(lbg);
+            int lsz = (int) (34 * d);
+            brand.addView(logo, new LinearLayout.LayoutParams(lsz, lsz));
+            TextView title = new TextView(this);
+            title.setText("探索未至之境");
+            title.setTextColor(0xFF14161A);
+            title.setTextSize(28);
+            title.getPaint().setFakeBoldText(true);
+            LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            tlp.leftMargin = (int) (8 * d);
+            brand.addView(title, tlp);
+            TextView badge = new TextView(this);
+            badge.setText("预览版");
+            badge.setTextColor(0xFF4D6BFE);
+            badge.setTextSize(11);
+            badge.setPadding((int) (7 * d), (int) (2 * d), (int) (7 * d), (int) (2 * d));
+            android.graphics.drawable.GradientDrawable bbg = new android.graphics.drawable.GradientDrawable();
+            bbg.setCornerRadius(6 * d);
+            bbg.setColor(0xFFE9EDFF);
+            badge.setBackground(bbg);
+            LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            blp.leftMargin = (int) (8 * d);
+            brand.addView(badge, blp);
+            center.addView(brand);
+            LinearLayout loadRow = new LinearLayout(this);
+            loadRow.setOrientation(LinearLayout.HORIZONTAL);
+            loadRow.setGravity(android.view.Gravity.CENTER);
+            try {
+                android.widget.ProgressBar pb = new android.widget.ProgressBar(this);
+                pb.setIndeterminate(true);
+                pb.setIndeterminateTintList(android.content.res.ColorStateList.valueOf(0xFF8A8F98));
+                int pbs = (int) (16 * d);
+                loadRow.addView(pb, new LinearLayout.LayoutParams(pbs, pbs));
+            } catch (Throwable t) {}
+            TextView tip = new TextView(this);
+            tip.setText("正在启动本地引擎…");
+            tip.setTextColor(0xFF8A8F98);
+            tip.setTextSize(13);
+            LinearLayout.LayoutParams tipLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            tipLp.leftMargin = (int) (6 * d);
+            loadRow.addView(tip, tipLp);
+            LinearLayout.LayoutParams lrlp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            lrlp.topMargin = (int) (18 * d);
+            center.addView(loadRow, lrlp);
+            center.addView(new View(this), new LinearLayout.LayoutParams(1, 0, 1));
+            // picker row (workspace + mode)
+            LinearLayout pick = new LinearLayout(this);
+            pick.setOrientation(LinearLayout.HORIZONTAL);
+            pick.setGravity(android.view.Gravity.CENTER_VERTICAL);
+            pick.setPadding((int) (18 * d), 0, (int) (18 * d), (int) (8 * d));
+            TextView p1 = new TextView(this);
+            p1.setText("home  ⌄");
+            p1.setTextColor(0xFF3A3F46);
+            p1.setTextSize(13);
+            pick.addView(p1);
+            TextView p2 = new TextView(this);
+            p2.setText("标准模式  ⌄");
+            p2.setTextColor(0xFF3A3F46);
+            p2.setTextSize(13);
+            p2.setPadding((int) (10 * d), (int) (4 * d), (int) (10 * d), (int) (4 * d));
+            android.graphics.drawable.GradientDrawable p2bg = new android.graphics.drawable.GradientDrawable();
+            p2bg.setCornerRadius(10 * d);
+            p2bg.setColor(0xFFF4F5F8);
+            p2.setBackground(p2bg);
+            LinearLayout.LayoutParams p2lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            p2lp.leftMargin = (int) (10 * d);
+            pick.addView(p2, p2lp);
+            col.addView(pick);
+            // input card
+            LinearLayout inWrap = new LinearLayout(this);
+            inWrap.setOrientation(LinearLayout.VERTICAL);
+            inWrap.setPadding((int) (14 * d), (int) (4 * d), (int) (14 * d), (int) (16 * d));
+            LinearLayout inBar = new LinearLayout(this);
+            inBar.setOrientation(LinearLayout.VERTICAL);
+            android.graphics.drawable.GradientDrawable ibg = new android.graphics.drawable.GradientDrawable();
+            ibg.setColor(0xFFFFFFFF);
+            ibg.setCornerRadius(22 * d);
+            ibg.setStroke((int) (1 * d), 0xFFE5E8EC);
+            inBar.setBackground(ibg);
+            inBar.setPadding((int) (14 * d), (int) (14 * d), (int) (12 * d), (int) (10 * d));
+            TextView hint = new TextView(this);
+            hint.setText("描述任务，/ 调用指令，@ 文件或会话");
+            hint.setTextColor(0xFFB0B5BD);
+            hint.setTextSize(15);
+            inBar.addView(hint);
+            LinearLayout btnRow = new LinearLayout(this);
+            btnRow.setOrientation(LinearLayout.HORIZONTAL);
+            btnRow.setGravity(android.view.Gravity.CENTER_VERTICAL);
+            LinearLayout.LayoutParams brlp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            brlp.topMargin = (int) (20 * d);
+            inBar.addView(btnRow, brlp);
+            TextView plus = new TextView(this);
+            plus.setText("+");
+            plus.setTextColor(0xFF1F2328);
+            plus.setTextSize(18);
+            plus.setGravity(android.view.Gravity.CENTER);
+            android.graphics.drawable.GradientDrawable pbg = new android.graphics.drawable.GradientDrawable();
+            pbg.setShape(android.graphics.drawable.GradientDrawable.OVAL);
+            pbg.setColor(0xFFF0F1F4);
+            plus.setBackground(pbg);
+            int psz = (int) (30 * d);
+            btnRow.addView(plus, new LinearLayout.LayoutParams(psz, psz));
+            btnRow.addView(new View(this), new LinearLayout.LayoutParams(0, 1, 1));
+            TextView send = new TextView(this);
+            send.setText("↑");
+            send.setTextColor(0xFFFFFFFF);
+            send.setTextSize(17);
+            send.setGravity(android.view.Gravity.CENTER);
+            android.graphics.drawable.GradientDrawable sbg = new android.graphics.drawable.GradientDrawable();
+            sbg.setShape(android.graphics.drawable.GradientDrawable.OVAL);
+            sbg.setColor(0xFFC9D2F7);
+            send.setBackground(sbg);
+            int ssz = (int) (34 * d);
+            btnRow.addView(send, new LinearLayout.LayoutParams(ssz, ssz));
+            inWrap.addView(inBar);
+            col.addView(inWrap);
+            rootV.addView(col, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+            return rootV;
+        } catch (Throwable t) { return null; }
+    }
+
+    /** On app start, if the restored view is not the chat/welcome page, go back to a new-session page. */
+    void ensureHomePage(WebView v) {
+        if (v == null) return;
+        evalHomePage(new Runnable() { @Override public void run() { } },
+                new Runnable() { @Override public void run() { try { if (web != null) web.reload(); } catch (Throwable t) {} } });
+    }
+    void hideStartShell() {
+        runOnUiThread(new Runnable() { @Override public void run() {
+            if (startShell == null || startShell.getVisibility() != View.VISIBLE) return;
+            startShell.animate().alpha(0f).setDuration(250).withEndAction(new Runnable() { @Override public void run() {
+                if (startShell != null) startShell.setVisibility(View.GONE);
+            } }).start();
+        } });
+    }
+
+    /** Add a "DSH Mobile 设置" entry inside the official web sidebar (opens the native settings screen). */
+    void injectSidebarSettings(WebView v) {
+        if (v == null) return;
+        String js = "(function(){try{"
+            + "function inj(){try{"
+            + "var els=document.querySelectorAll('button,[role=button],a,[role=menuitem]');var anchor=null;"
+            + "for(var i=0;i<els.length;i++){var t=(els[i].innerText||els[i].textContent||'').trim();if(t==='更多'||t==='自动化任务'||t==='插件'){anchor=els[i];if(t==='更多')break;}}"
+            + "if(!anchor)return;var box=anchor.parentElement;"
+            + "for(var k=0;k<4&&box&&box.parentElement;k++){var cnt=box.querySelectorAll('button,[role=button],a').length;if(cnt>=2)break;box=box.parentElement;}"
+            + "if(!box)return;if(document.getElementById('dsh-mobile-settings-btn'))return;"
+            + "var b=document.createElement('button');b.id='dsh-mobile-settings-btn';b.type='button';"
+            + "b.innerHTML='<span style=\"font-size:15px;margin-right:8px\">⚙</span>DSH Mobile 设置';"
+            + "b.style.cssText='display:flex;align-items:center;width:calc(100% - 24px);margin:8px 12px 0;padding:10px 12px;border-radius:12px;background:#f2f4f7;color:#1f2328;font-size:14px;font-weight:500;text-align:left;border:none;box-sizing:border-box;cursor:pointer;font-family:inherit';"
+            + "b.onclick=function(ev){ev.preventDefault();ev.stopPropagation();try{if(window.DSHMobile&&window.DSHMobile.openSettings)window.DSHMobile.openSettings();}catch(e){}};"
+            + "try{box.appendChild(b);}catch(e){}"
+            + "}catch(e){}}"
+            + "if(!window.__dshMobileSidebarHooked){window.__dshMobileSidebarHooked=true;window.__dshMobileSidebarInject=inj;inj();"
+            + "try{var mo=new MutationObserver(function(){if(!document.getElementById('dsh-mobile-settings-btn'))inj();});mo.observe(document.body,{childList:true,subtree:true});}catch(e){}}"
+            + "else{window.__dshMobileSidebarInject&&window.__dshMobileSidebarInject();}"
+            + "}catch(e){}})()";
+        v.evaluateJavascript(js, null);
+    }
+
+    /** Optionally auto-expand reasoning ("思考") blocks when expand_think is enabled in settings. */
+    void injectSettingsIntercept(WebView v) {
+        if (v == null) return;
+        String js = "(function(){try{"
+            + "if(window.__dshSettingsIntercept)return;window.__dshSettingsIntercept=true;"
+            + "document.addEventListener('click',function(e){try{"
+            + "var t=e.target;if(!t)return;"
+            + "var el=t.closest?t.closest('button,[role=button],[role=menuitem],a,li'):null;"
+            + "if(!el)return;"
+            + "var s=(el.innerText||el.textContent||'').trim();"
+            + "if(s==='设置'&&e.isTrusted){e.preventDefault();try{e.stopPropagation();e.stopImmediatePropagation();}catch(_){};try{if(window.DSHMobile&&window.DSHMobile.openSettings)window.DSHMobile.openSettings();}catch(_){}}"
+            + "if(/^(标准模式|聊天模式|PTC 模式|极简模式|创造模式)$/.test(s)&&e.isTrusted){e.preventDefault();try{e.stopPropagation();e.stopImmediatePropagation();}catch(_){};try{if(window.DSHMobile&&window.DSHMobile.openModePicker)window.DSHMobile.openModePicker();}catch(_){}}"
+            + "}catch(_){}},true);"
+            + "}catch(e){}})()";
+        v.evaluateJavascript(js, null);
+    }
+
+    /** Inject 3 compact buttons (files / terminal / more tools) into the official top bar, visible only on welcome/chat pages. */
+    void injectRightTools(WebView v) {
+        if (v == null) return;
+        String js = "(function(){try{"
+            + "function mk(kind,label,svg){var b=document.createElement('button');b.type='button';b.setAttribute('data-dsh-rt',kind);b.setAttribute('aria-label',label);b.title=label;b.innerHTML=svg;"
+            + "b.style.cssText='width:30px;height:30px;padding:0;margin:0;display:inline-flex;align-items:center;justify-content:center;border:none;background:transparent;border-radius:8px;cursor:pointer;flex:0 0 auto';return b;}"
+            + "var SVG_F='<svg width=\"17\" height=\"17\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"#4a4f57\" stroke-width=\"1.8\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><path d=\"M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z\"/></svg>';"
+            + "var SVG_T='<svg width=\"17\" height=\"17\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"#4a4f57\" stroke-width=\"1.8\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><rect x=\"3\" y=\"4\" width=\"18\" height=\"16\" rx=\"2\"/><path d=\"M7 9l3 3-3 3M13 15h5\"/></svg>';"
+            + "var SVG_M='<svg width=\"17\" height=\"17\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"#4a4f57\" stroke-width=\"1.8\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><rect x=\"4\" y=\"4\" width=\"6\" height=\"6\" rx=\"1\"/><rect x=\"14\" y=\"4\" width=\"6\" height=\"6\" rx=\"1\"/><rect x=\"4\" y=\"14\" width=\"6\" height=\"6\" rx=\"1\"/><path d=\"M17 14v6M14 17h6\"/></svg>';"
+            + "function inject(){try{"
+            + "var ob=document.querySelector('button[aria-label=\"打开右侧边栏\"]');if(!ob)return;"
+            + "if(ob.getClientRects().length===0)return;"
+            + "var box=ob.parentElement;if(!box)return;"
+            + "if(box.querySelector('[data-dsh-rtwrap]'))return;"
+            + "var wrap=document.createElement('span');wrap.setAttribute('data-dsh-rtwrap','1');"
+            + "wrap.style.cssText='display:inline-flex;align-items:center;gap:2px;margin-left:2px;flex:0 0 auto';"
+            + "wrap.appendChild(mk('files','工作区文件',SVG_F));"
+            + "wrap.appendChild(mk('term','新建终端',SVG_T));"
+            + "wrap.appendChild(mk('more','更多工具',SVG_M));"
+            + "box.insertBefore(wrap,ob);"
+            + "console.log('dsh4:tools injected');"
+            + "}catch(e){}}"
+            + "if(!window.__dshRtClick){window.__dshRtClick=true;document.addEventListener('click',function(e){try{var t=e.target;var b=t&&t.closest?t.closest('button[data-dsh-rt]'):null;if(b){e.preventDefault();try{e.stopPropagation();e.stopImmediatePropagation();}catch(_){}try{if(window.DSHMobile&&window.DSHMobile.tapRightTool)window.DSHMobile.tapRightTool(b.getAttribute('data-dsh-rt'));}catch(_){}}}catch(_){}},true);}"
+            + "inject();"
+            + "if(!window.__dshRtMO){window.__dshRtMO=true;try{var mo=new MutationObserver(function(){inject();});mo.observe(document.body,{childList:true,subtree:true});}catch(e){}}"
+            + "}catch(e){}})()";
+        v.evaluateJavascript(js, null);
+    }
+    /** Open a right-panel tool: JS only navigates to the start list, then a real input tap hits the official entry. */
+    void tapTool(final String kind) {
+        String key = "files".equals(kind) ? "浏览会话工作区的文件" : ("term".equals(kind) ? "在会话工作区运行命令" : "更多工具");
+        tapToolStep(kind, key, 0);
+    }
+
+    void tapToolStep(final String kind, final String key, final int tries) {
+        if (tries > 12 || web == null) return;
+        String js = "(function(){try{var key=\"" + key + "\";"
+            + "function vis(e){try{return e.getClientRects().length>0;}catch(_){return false;}}"
+            + "function find(t){var els=document.querySelectorAll('button,[role=button],a,[tabindex]');for(var i=0;i<els.length;i++){var e=els[i];if(!vis(e))continue;var s=((e.innerText||e.textContent||'')+' '+(e.getAttribute('aria-label')||'')).trim();if(s.indexOf(t)>=0)return e;}return null;}"
+            + "function sim(el){try{var o={bubbles:true,cancelable:true,view:window,button:0,buttons:1};try{el.dispatchEvent(new PointerEvent('pointerdown',o));}catch(_){}try{el.dispatchEvent(new MouseEvent('mousedown',o));}catch(_){}try{el.dispatchEvent(new PointerEvent('pointerup',o));}catch(_){}try{el.dispatchEvent(new MouseEvent('mouseup',o));}catch(_){}try{el.dispatchEvent(new MouseEvent('click',o));}catch(_){}return true;}catch(_){return false;}}"
+            + "if(find(key))return 'list';"
+            + "var ct=find('关闭');if(ct){sim(ct);return 'tab';}"
+            + "var ob=document.querySelector('button[aria-label=\"打开右侧边栏\"]');if(ob&&vis(ob)){sim(ob);return 'open';}"
+            + "return 'wait';}catch(e){return 'err';}})()";
+        web.evaluateJavascript(js, new ValueCallback<String>() {
+            @Override public void onReceiveValue(final String v) {
+                final String st = v == null ? "" : v;
+                new Thread(new Runnable() { @Override public void run() {
+                    try {
+                        if (st.indexOf("list") >= 0) {
+                            int disp = myDisplayId;
+                            int W = getResources().getDisplayMetrics().widthPixels;
+                            int H = getResources().getDisplayMetrics().heightPixels;
+                            int y = "files".equals(kind) ? (int) (H * 0.429) : ("term".equals(kind) ? (int) (H * 0.526) : (int) (H * 0.617));
+                            if (deviceBridge != null) deviceBridge.runEmbeddedAdb("input -d " + disp + " tap " + (W / 2) + " " + y, 8000);
+                            dlog("tapTool " + kind + " tapped " + (W / 2) + "," + y);
+                            return;
+                        }
+                        Thread.sleep(st.indexOf("tab") >= 0 ? 800 : (st.indexOf("open") >= 0 ? 900 : 450));
+                        runOnUiThread(new Runnable() { @Override public void run() { tapToolStep(kind, key, tries + 1); } });
+                    } catch (Throwable t) { dlog("tapTool err " + t); }
+                } }).start();
+            }
+        });
+    }
+
+    void applyThinkExpand(WebView v) {
+        if (v == null) return;
+        boolean expand = false;
+        try { expand = getSharedPreferences("dsh_mobile", MODE_PRIVATE).getBoolean("expand_think", false); } catch (Throwable t) {}
+        if (!expand) return;
+        String js = "(function(){try{"
+            + "if(window.__dshThinkHooked)return;window.__dshThinkHooked=true;"
+            + "function ex(){try{var els=document.querySelectorAll('button,[role=button],summary,[aria-expanded]');for(var i=0;i<els.length;i++){try{"
+            + "var e=els[i];var t=(e.innerText||e.textContent||'').trim();if(t.length>14||t.indexOf('思考')<0)continue;"
+            + "var a=e.getAttribute('aria-expanded');"
+            + "if(a==='false'){e.click();}"
+            + "else if(a===null&&!e.getAttribute('data-dsh-think')&&(e.tagName==='BUTTON'||e.tagName==='SUMMARY'||e.getAttribute('role')==='button')){e.setAttribute('data-dsh-think','1');e.click();}"
+            + "}catch(_){}}}catch(_){}}"
+            + "ex();setInterval(ex,1500);"
+            + "}catch(e){}})()";
+        v.evaluateJavascript(js, null);
+    }
+
+    void reloadWeb() {
+        runOnUiThread(new Runnable() { @Override public void run() { try { if (web != null) web.reload(); } catch (Throwable t) {} } });
+    }
+
+    void showOnboarding() {
+        try {
+            new AlertDialog.Builder(this)
+                .setTitle("欢迎使用 DSH Mobile")
+                .setMessage("建议完成这几项，体验更完整：\n① 允许通知（引擎常驻通知）\n② 关闭电池优化（后台保活、启动更快）\n③ 给 Shizuku 授权（手机 shell / Termux，可选；不授权也可用 ADB 通道）\n④ 保持「无线调试」开启（ADB 操控通道）\n⑤ 可选：开启「无障碍屏幕助手」（AI 读屏/点按，设置→手机权限）\n\n以后可在右上角 ⚙ →「设置」里随时调整。")
+                .setPositiveButton("去设置", new DialogInterface.OnClickListener() {
+                    @Override public void onClick(DialogInterface d, int w) { startActivity(new Intent(MainActivity.this, SettingsActivity.class)); }
+                })
+                .setNeutralButton("通知权限", new DialogInterface.OnClickListener() {
+                    @Override public void onClick(DialogInterface d, int w) {
+                        try {
+                            if (android.os.Build.VERSION.SDK_INT >= 33) requestPermissions(new String[]{android.Manifest.permission.POST_NOTIFICATIONS}, 1004);
+                        } catch (Throwable t) {}
+                    }
+                })
+                .setNegativeButton("跳过", null)
+                .setOnDismissListener(new DialogInterface.OnDismissListener() {
+                    @Override public void onDismiss(DialogInterface d) { try { writeText(new File(filesDir, ".onboarded"), "1"); } catch (Throwable t) {} }
+                })
+                .show();
+        } catch (Throwable t) {}
+    }
+
+    @Override
+    protected void onDestroy() {
+        if (current == this) current = null;
+        super.onDestroy();
+    }
+
+    @Override
+    public void onBackPressed() { handleBack(); }
+
+    /** Step-by-step back: native dialog -> web overlays (sidebar/right panel/file panel/official settings dialog) -> web history -> double-back. */
+    void handleBack() {
+        try {
+            if (loginDialog != null && loginDialog.isShowing()) { loginDialog.dismiss(); return; }
+        } catch (Throwable t) {}
+        try {
+            if (web != null) {
+                String js = "(function(){try{"
+                        + "function vis(e){try{var r=e.getBoundingClientRect();return e.getClientRects().length>0&&r.width>0&&r.height>0&&r.right>0&&r.left<window.innerWidth&&r.bottom>0&&r.top<window.innerHeight;}catch(_){return false;}}"
+                        + "function tapEl(el){try{var o={bubbles:true,cancelable:true,view:window,button:0,buttons:1};"
+                        + "try{el.dispatchEvent(new PointerEvent('pointerdown',o));}catch(_){}try{el.dispatchEvent(new MouseEvent('mousedown',o));}catch(_){}"
+                        + "try{el.dispatchEvent(new PointerEvent('pointerup',o));}catch(_){}try{el.dispatchEvent(new MouseEvent('mouseup',o));}catch(_){}"
+                        + "try{el.dispatchEvent(new MouseEvent('click',o));}catch(_){}return true;}catch(_){return false;}}"
+                        + "var cs0=document.querySelectorAll('button,[role=button],a,[tabindex]');for(var i0=0;i0<cs0.length;i0++){var ce0=cs0[i0];if(!vis(ce0))continue;var ct0=((ce0.innerText||ce0.textContent||'')+' '+(ce0.getAttribute('aria-label')||'')).trim();if(ct0==='关闭'){var r0=ce0.getBoundingClientRect();return 'tap:'+Math.round((r0.left+r0.width/2)*window.devicePixelRatio)+','+Math.round((r0.top+r0.height/2)*window.devicePixelRatio);}}"
+                        + "var b=document.querySelector('button[aria-label=\"收起侧边栏\"],button[aria-label=\"关闭侧边栏\"]');if(b&&vis(b)){b.click();return '1';}"
+                        + "var rb=document.querySelector('button[aria-label=\"收起右侧边栏\"]');if(rb&&vis(rb)){rb.click();return '1';}"
+                        + "var cs=document.querySelectorAll('button,[role=button],a,[tabindex]');"
+                        + "var exactClose=null;var looseClose=null;"
+                        + "for(var i=0;i<cs.length;i++){var ce=cs[i];if(!vis(ce))continue;var ct=((ce.innerText||ce.textContent||'')+' '+(ce.getAttribute('aria-label')||'')).trim();"
+                        + "if(ct==='关闭'&&!exactClose)exactClose=ce;else if(ct.length<=12&&ct.indexOf('关闭')>=0&&!looseClose)looseClose=ce;}"
+                        + "if(exactClose){var r=exactClose.getBoundingClientRect();return 'tap:'+Math.round((r.left+r.width/2)*window.devicePixelRatio)+','+Math.round((r.top+r.height/2)*window.devicePixelRatio);}"
+                        + "var dl=document.querySelector('[role=dialog],[role=menu]');"
+                        + "if(dl&&vis(dl)){try{document.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true}));}catch(_){}return '0';}"
+                        + "if(looseClose){var r2=looseClose.getBoundingClientRect();return 'tap:'+Math.round((r2.left+r2.width/2)*window.devicePixelRatio)+','+Math.round((r2.top+r2.height/2)*window.devicePixelRatio);}"
+                        + "return '0';}catch(e){return '0';}})()";
+                web.evaluateJavascript(js, new ValueCallback<String>() {
+                    @Override public void onReceiveValue(String v) {
+                        String s = v == null ? "" : v;
+                        int ti = s.indexOf("tap:");
+                        if (ti >= 0) {
+                            try {
+                                String rest = s.substring(ti + 4).replace("\"", "").replace("\\", "");
+                                int comma = rest.indexOf(',');
+                                if (comma > 0) {
+                                    final int x = Integer.parseInt(rest.substring(0, comma).trim());
+                                    String yPart = rest.substring(comma + 1).trim();
+                                    int end = yPart.indexOf(',');
+                                    if (end > 0) yPart = yPart.substring(0, end);
+                                    final int y = Integer.parseInt(yPart);
+                                    int[] wloc = new int[2];
+                                    try { if (web != null) web.getLocationOnScreen(wloc); } catch (Throwable t) {}
+                                    final int tx = x + wloc[0];
+                                    final int ty = y + wloc[1];
+                                    new Thread(new Runnable() { @Override public void run() {
+                                        try {
+                                            int disp = 0;
+                                            disp = myDisplayId;
+                                            Thread.sleep(320);
+                                            String cmdTap = "input -d " + disp + " tap " + tx + " " + ty;
+                                            boolean usedShizuku = false;
+                                            try { usedShizuku = deviceBridge != null && deviceBridge.shizukuGranted(); } catch (Throwable t) {}
+                                            if (usedShizuku) {
+                                                deviceBridge.execViaShizuku(new String[]{"/system/bin/sh", "-c", cmdTap}, 8000);
+                                            } else if (deviceBridge != null) {
+                                                deviceBridge.runEmbeddedAdb(cmdTap, 8000);
+                                            }
+                                            Thread.sleep(280);
+                                            if (usedShizuku) {
+                                                deviceBridge.execViaShizuku(new String[]{"/system/bin/sh", "-c", cmdTap}, 8000);
+                                            } else if (deviceBridge != null) {
+                                                deviceBridge.runEmbeddedAdb(cmdTap, 8000);
+                                            }
+                                            dlog("handleBack tap(" + (usedShizuku ? "shizuku" : "embedded") + ") " + tx + "," + ty + " disp=" + disp + " myDisp=" + myDisplayId);
+                                            Thread.sleep(1200);
+                                            runOnUiThread(new Runnable() { @Override public void run() {
+                                                evalHomePage(new Runnable() { @Override public void run() { } }, new Runnable() { @Override public void run() {
+                                                    try { if (web != null) { web.reload(); dlog("handleBack reload fallback"); } } catch (Throwable t) {}
+                                                } });
+                                            } });
+                                        } catch (Throwable t) {}
+                                    } }).start();
+                                    return;
+                                }
+                            } catch (Throwable t) {}
+                        }
+                        boolean closed = s.indexOf("1") >= 0;
+                        if (!closed) proceedBack();
+                    }
+                });
+                return;
+            }
+        } catch (Throwable t) {}
+        proceedBack();
+    }
+    void evalHomePage(final Runnable ifHome, final Runnable ifNotHome) {
+        try {
+            if (web == null) { ifHome.run(); return; }
+            String js = "(function(){try{var vis=function(e){try{var r=e.getBoundingClientRect();return e.getClientRects().length>0&&r.width>0&&r.height>0&&r.right>0&&r.left<window.innerWidth&&r.bottom>0&&r.top<window.innerHeight;}catch(_){return false;}};var cs=document.querySelectorAll('button,[role=button],a,[tabindex]');for(var i=0;i<cs.length;i++){var e=cs[i];if(!vis(e))continue;var t=((e.innerText||e.textContent||'')+' '+(e.getAttribute('aria-label')||'')).trim();if(t==='关闭')return 'other';}if(document.querySelector('[data-state=\"open\"],[role=\"dialog\"],[role=\"menu\"]'))return 'other';var hc=!!document.querySelector('[contenteditable=\"true\"],textarea');return hc?'home':'other';}catch(e){return 'home';}})()";
+            web.evaluateJavascript(js, new ValueCallback<String>() {
+                @Override public void onReceiveValue(String v) {
+                    boolean home = v != null && v.indexOf("home") >= 0;
+                    if (home) ifHome.run(); else ifNotHome.run();
+                }
+            });
+        } catch (Throwable t) { ifHome.run(); }
+    }
+    /** Navigate back to the welcome/new-session page with real input taps (open sidebar -> new session -> collapse sidebar). */
+    void tapHome() {
+        new Thread(new Runnable() { @Override public void run() {
+            try {
+                if (deviceBridge == null) return;
+                int disp = 0;
+                disp = myDisplayId;
+                int W = getResources().getDisplayMetrics().widthPixels;
+                int H = getResources().getDisplayMetrics().heightPixels;
+                String tap = "input -d " + disp + " tap ";
+                boolean sidebarOpen = false;
+                try { sidebarOpen = DshAccessibilityService.hasText("收起侧边栏"); } catch (Throwable t) {}
+                if (!sidebarOpen) {
+                    deviceBridge.runEmbeddedAdb(tap + (int) (W * 0.068) + " " + (int) (H * 0.030), 8000);
+                    Thread.sleep(700);
+                }
+                deviceBridge.runEmbeddedAdb(tap + (int) (W * 0.372) + " " + (int) (H * 0.102), 8000);
+                Thread.sleep(900);
+                try { if (DshAccessibilityService.hasText("收起侧边栏")) deviceBridge.runEmbeddedAdb(tap + (int) (W * 0.685) + " " + (int) (H * 0.043), 8000); } catch (Throwable t) {}
+                dlog("tapHome done");
+            } catch (Throwable t) { dlog("tapHome err " + t); }
+        } }).start();
+    }
+
+    void proceedBack() {
+        evalHomePage(new Runnable() { @Override public void run() { doExitBack(); } },
+                new Runnable() { @Override public void run() { try { if (web != null) web.reload(); } catch (Throwable t) {} } });
+    }
+    void doExitBack() {
+        try { if (web != null && web.canGoBack()) { web.goBack(); return; } } catch (Throwable t) {}
+        long now = System.currentTimeMillis();
+        if (now - lastBackPress < 2000) {
+            lastBackPress = 0;
+            try { moveTaskToBack(true); } catch (Throwable t) {}
+        } else {
+            lastBackPress = now;
+            Toast.makeText(this, "再按一次返回键退出（引擎保持后台运行）", Toast.LENGTH_SHORT).show();
+        }
+    }
+    /** Open an official page via synthesized clicks (e.isTrusted=false so the native-settings intercept is bypassed): account menu path for 设置/账号/用量/Ther, plugins page for 插件. */
+    void openOfficial(final String keyword) {
+        if (keyword == null || web == null) return;
+        final boolean pluginMode = "插件".equals(keyword);
+        final boolean openSettings = "设置".equals(keyword);
+        final boolean openMenuOnly = "Ther".equals(keyword) || "账号".equals(keyword) || "用量".equals(keyword);
+        if (!pluginMode && !openSettings && !openMenuOnly) return;
+        String js = "(function(){try{var mode=\"" + (pluginMode ? "plugin" : (openSettings ? "settings" : "menu")) + "\";var tries=0;"
+            + "function vis(e){try{var r=e.getBoundingClientRect();return e.getClientRects().length>0&&r.width>0&&r.height>0&&r.right>0&&r.left<window.innerWidth&&r.bottom>0&&r.top<window.innerHeight;}catch(_){return false;}}"
+            + "function sim(el){try{var o={bubbles:true,cancelable:true,view:window,button:0,buttons:1};try{el.dispatchEvent(new PointerEvent('pointerdown',o));}catch(_){}try{el.dispatchEvent(new MouseEvent('mousedown',o));}catch(_){}try{el.dispatchEvent(new PointerEvent('pointerup',o));}catch(_){}try{el.dispatchEvent(new MouseEvent('mouseup',o));}catch(_){}try{el.dispatchEvent(new MouseEvent('click',o));}catch(_){}return true;}catch(_){return false;}}"
+            + "function byText(t,exact){var els=document.querySelectorAll('button,[role=button],[role=menuitem],a,[tabindex]');for(var i=0;i<els.length;i++){var e=els[i];if(!vis(e))continue;var s=((e.innerText||e.textContent||'')+' '+(e.getAttribute('aria-label')||'')).trim();if(exact?(s===t||(e.getAttribute('aria-label')||'')===t):(s.indexOf(t)>=0))return e;}return null;}"
+            + "function step(){tries++;if(tries>45){console.log('dsh3:timeout '+mode);return;}"
+            + "var mi=null;var ms=document.querySelectorAll('[role=menuitem]');for(var i=0;i<ms.length;i++){var t=(ms[i].innerText||'').trim();if(vis(ms[i])&&t==='设置')mi=ms[i];}"
+            + "if(mode==='settings'){if(mi){sim(mi);console.log('dsh3:settings menu clicked');return;}}"
+            + "if(mode==='menu'){if(mi){console.log('dsh3:account menu open');return;}}"
+            + "if(mode==='plugin'){var pb=byText('插件',true);if(pb){sim(pb);console.log('dsh3:plugin clicked');return;}}"
+            + "var acc=null;var all=document.querySelectorAll('button,[role=button]');for(var i=0;i<all.length;i++){var t=(all[i].innerText||all[i].textContent||'').trim();if(vis(all[i])&&(t==='Ther'||t.indexOf('Ther')===0))acc=all[i];}"
+            + "if(acc){sim(acc);console.log('dsh3:acc clicked');setTimeout(step,650);return;}"
+            + "var sb=document.querySelector('button[aria-label=\"打开侧边栏\"]');if(sb&&vis(sb)){sim(sb);console.log('dsh3:sidebar opened');setTimeout(step,750);return;}"
+            + "setTimeout(step,450);}"
+            + "step();}catch(e){console.log('dsh3:err '+e);}})()";
+        runOnUiThread(new Runnable() { @Override public void run() { web.evaluateJavascript(js, null); } });
+    }
+
+    @Override
+    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        if (requestCode == REQ_CAMERA) {
+            if (resultCode == RESULT_OK && currentCameraUri != null) {
+                cameraUris.add(currentCameraUri);
+                currentCameraUri = null;
+                promptMoreCamera();
+            } else {
+                try { if (currentCameraUri != null) getContentResolver().delete(currentCameraUri, null, null); } catch (Throwable t) {}
+                currentCameraUri = null;
+                if (cameraUris.isEmpty()) finishFileChoice(null); else promptMoreCamera();
+            }
+            return;
+        }
+        if (requestCode == REQ_FILE) {
+            if (resultCode != RESULT_OK || data == null) { finishFileChoice(null); return; }
+            Uri[] result = null;
+            ClipData clip = data.getClipData();
+            if (clip != null && clip.getItemCount() > 0) {
+                result = new Uri[clip.getItemCount()];
+                for (int i = 0; i < result.length; i++) result[i] = clip.getItemAt(i).getUri();
+            } else if (data.getData() != null) {
+                result = new Uri[]{ data.getData() };
+            }
+            finishFileChoice(result);
+            return;
+        }
+        super.onActivityResult(requestCode, resultCode, data);
+    }
+
+    void finishFileChoice(Uri[] uris) {
+        ValueCallback<Uri[]> cb = fileCallback;
+        fileCallback = null;
+        if (cb != null) cb.onReceiveValue(uris);
+    }
+
+    /** Full-screen (dialog) WebView shown for the login page the Web UI opens with window.open(). */
+    WebView createLoginWebView() {
+        dismissLoginDialog();
+        final WebView popup = new WebView(this);
+        WebSettings ps = popup.getSettings();
+        ps.setJavaScriptEnabled(true);
+        ps.setDomStorageEnabled(true);
+        ps.setDatabaseEnabled(true);
+        ps.setAllowFileAccess(true);
+        ps.setAllowContentAccess(true);
+        ps.setJavaScriptCanOpenWindowsAutomatically(true);
+        ps.setSupportMultipleWindows(false);
+        popup.setBackgroundColor(Color.WHITE);
+        popup.setWebViewClient(new WebViewClient() {
+            @Override
+            public boolean shouldOverrideUrlLoading(WebView v, WebResourceRequest req) {
+                Uri u = req.getUrl();
+                String scheme = u.getScheme();
+                if ("http".equals(scheme) || "https".equals(scheme)) return false;
+                try { startActivity(new Intent(Intent.ACTION_VIEW, u)); } catch (Throwable t) {}
+                return true;
+            }
+            @Override
+            public void onPageStarted(WebView v, String url, Bitmap favicon) {
+                if (url != null && !url.startsWith("about:")) loginPageUrl = url;
+            }
+            @Override
+            public void onPageFinished(WebView v, String url) {
+                if (url != null && !url.startsWith("about:")) loginPageUrl = url;
+                refreshLoginInfo();
+            }
+        });
+        popup.setWebChromeClient(new WebChromeClient() {
+            @Override
+            public boolean onCreateWindow(WebView view, boolean isDialog, boolean isUserGesture, Message resultMsg) {
+                try {
+                    if (resultMsg != null && resultMsg.obj instanceof WebView.WebViewTransport) {
+                        WebView inner = new WebView(MainActivity.this);
+                        inner.getSettings().setJavaScriptEnabled(true);
+                        inner.setWebViewClient(new WebViewClient() {
+                            @Override
+                            public boolean shouldOverrideUrlLoading(WebView v, WebResourceRequest req) {
+                                Uri u = req.getUrl();
+                                String scheme = u.getScheme();
+                                if ("http".equals(scheme) || "https".equals(scheme)) {
+                                    if (loginWeb != null) loginWeb.loadUrl(u.toString());
+                                    return true;
+                                }
+                                try { startActivity(new Intent(Intent.ACTION_VIEW, u)); } catch (Throwable t) {}
+                                return true;
+                            }
+                        });
+                        WebView.WebViewTransport transport = (WebView.WebViewTransport) resultMsg.obj;
+                        transport.setWebView(inner);
+                        resultMsg.sendToTarget();
+                    }
+                    return true;
+                } catch (Throwable t) { return false; }
+            }
+        });
+        loginWeb = popup;
+        loginPageUrl = null;
+        loginQrUrl = null;
+
+        LinearLayout layout = new LinearLayout(this);
+        layout.setOrientation(LinearLayout.VERTICAL);
+        TextView hint = new TextView(this);
+        hint.setText("DeepSeek 登录：点「微信扫码」会自动切到「切换其他账号登录」再点微信登录并截屏存相册，再打开微信→扫一扫→右上角相册选图；也可直接在页面里点「登录」用当前账号授权");
+        hint.setTextColor(Color.LTGRAY);
+        hint.setBackgroundColor(0xFF101418);
+        hint.setTextSize(11);
+        hint.setPadding(20, 16, 20, 8);
+        layout.addView(hint);
+        LinearLayout bar = new LinearLayout(this);
+        bar.setOrientation(LinearLayout.HORIZONTAL);
+        Button saveBtn = new Button(this);
+        saveBtn.setText("微信扫码");
+        saveBtn.setTextSize(12);
+        Button wxBtn = new Button(this);
+        wxBtn.setText("拉起微信登录");
+        wxBtn.setTextSize(12);
+        Button closeBtn = new Button(this);
+        closeBtn.setText("关闭");
+        closeBtn.setTextSize(12);
+        bar.addView(saveBtn, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+        bar.addView(wxBtn, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+        bar.addView(closeBtn, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 0.7f));
+        layout.addView(bar);
+        layout.addView(popup, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1));
+        saveBtn.setOnClickListener(new View.OnClickListener() { @Override public void onClick(View v) { saveLoginQrAndOpenWeChat(); } });
+        wxBtn.setOnClickListener(new View.OnClickListener() { @Override public void onClick(View v) { openLoginInWeChat(); } });
+        closeBtn.setOnClickListener(new View.OnClickListener() { @Override public void onClick(View v) { dismissLoginDialog(); } });
+
+        try {
+            loginDialog = new Dialog(this, android.R.style.Theme_Black_NoTitleBar_Fullscreen);
+            loginDialog.setContentView(layout);
+            if (loginDialog.getWindow() != null) loginDialog.getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
+            loginDialog.setOnDismissListener(new DialogInterface.OnDismissListener() {
+                @Override public void onDismiss(DialogInterface d) { loginWeb = null; loginDialog = null; }
+            });
+            loginDialog.show();
+            dlog("login dialog shown");
+        } catch (Throwable t) { dlog("login dialog failed: " + t); Log.e(TAG, "login dialog failed", t); }
+        return popup;
+    }
+
+    void dismissLoginDialog() {
+        try { if (loginDialog != null) loginDialog.dismiss(); } catch (Throwable t) {}
+        loginDialog = null;
+        loginWeb = null;
+    }
+
+    /** JS bridge used by the injected window.open override. */
+    class LoginBridge {
+        @JavascriptInterface
+        public void openLogin(String url) {
+            if (url == null || url.length() == 0) return;
+            try {
+                if (url.startsWith("http") && (url.contains("platform.deepseek.com") || url.contains("harness.deepseek.com"))) {
+                    showLoginPage(url);
+                } else if (url.startsWith("http") || url.startsWith("weixin://") || url.startsWith("wechat://")) {
+                    Intent i = new Intent(Intent.ACTION_VIEW, Uri.parse(url));
+                    i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                    startActivity(i);
+                }
+            } catch (Throwable t) { dlog("openLogin failed: " + t); }
+        }
+        @JavascriptInterface
+        public void closeLogin() {
+            runOnUiThread(new Runnable() { @Override public void run() { dismissLoginDialog(); } });
+        }
+        @JavascriptInterface
+        public void openSettings() {
+            runOnUiThread(new Runnable() { @Override public void run() { startActivity(new Intent(MainActivity.this, SettingsActivity.class)); } });
+        }
+        @JavascriptInterface
+        public void tapRightTool(final String kind) {
+            runOnUiThread(new Runnable() { @Override public void run() { try { MainActivity.this.tapTool(kind); } catch (Throwable t) {} } });
+        }
+        @JavascriptInterface
+        public void openModePicker() {
+            runOnUiThread(new Runnable() { @Override public void run() { try { showModePicker(); } catch (Throwable t) {} } });
+        }
+    }
+
+    /** Native settings panel (phone permissions, Shizuku, battery, status, prompt, log, restart, update, about). */
+    void openNativeSettings() {
+        final String[] items = new String[]{
+                "手机权限与授权（打开系统应用设置）",
+                "请求 Shizuku 授权（手机 shell / Termux）",
+                "后台保活：关闭电池优化",
+                "能力与连接状态",
+                "系统提示词（查看；可在对话里修改）",
+                "查看引擎日志",
+                "重启引擎",
+                "检查官方更新",
+                "关于 DSH Mobile"
+        };
+        AlertDialog.Builder b = new AlertDialog.Builder(this);
+        b.setTitle("DSH Mobile 设置");
+        b.setItems(items, new DialogInterface.OnClickListener() {
+            @Override public void onClick(DialogInterface d, int which) {
+                switch (which) {
+                    case 0: openAppDetails(); break;
+                    case 1: requestShizukuFromPanel(); break;
+                    case 2: requestIgnoreBatteryOptimizations(); break;
+                    case 3: showCapabilityStatus(); break;
+                    case 4: showSystemPromptInfo(); break;
+                    case 5: showEngineLog(); break;
+                    case 6: restartEngine(); Toast.makeText(MainActivity.this, "正在重启引擎…", Toast.LENGTH_SHORT).show(); break;
+                    case 7: checkOfficialUpdates(); break;
+                    case 8: showAbout(); break;
+                }
+            }
+        });
+        b.show();
+    }
+
+    void openAppDetails() {
+        try {
+            Intent i = new Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:" + getPackageName()));
+            i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            startActivity(i);
+        } catch (Throwable t) { Toast.makeText(this, "无法打开系统设置：" + t, Toast.LENGTH_SHORT).show(); }
+    }
+
+    void requestShizukuFromPanel() {
+        try {
+            if (deviceBridge != null) {
+                String r = deviceBridge.requestShizuku();
+                Toast.makeText(this, "已请求 Shizuku 授权，请在弹窗中允许：" + r, Toast.LENGTH_LONG).show();
+            }
+        } catch (Throwable t) { Toast.makeText(this, "请求失败：" + t, Toast.LENGTH_SHORT).show(); }
+    }
+
+    void requestIgnoreBatteryOptimizations() {
+        try {
+            Intent i = new Intent(android.provider.Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:" + getPackageName()));
+            i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            startActivity(i);
+        } catch (Throwable t) {
+            try { openAppDetails(); } catch (Throwable t2) {}
+        }
+    }
+
+    void showCapabilityStatus() {
+        StringBuilder sb = new StringBuilder();
+        String sh = "{}";
+        try { if (deviceBridge != null) sh = deviceBridge.shizukuStatusJson(); } catch (Throwable t) {}
+        sb.append("Shizuku: ").append(sh).append("\n");
+        sb.append("设备桥 HTTP: http://127.0.0.1:38472/（令牌 files/device-bridge.token）\n");
+        sb.append("引擎端口: ").append(PORT).append("；引擎 PID: ").append(engine != null ? pidOf(engine) : -1).append("\n");
+        sb.append("ADB 无线通道: mcp-adb 工具（adb_shell / adb_input 等，保持无线调试开启）\n");
+        sb.append("Termux: 通过 Shizuku shell 或 ADB 通道 run-as com.termux 调用\n");
+        sb.append("相机/相册: 对话输入框附件按钮→拍照（可连续多张）/多选文件\n");
+        sb.append("系统提示词: 对话中说“把系统提示词改成…”即可（工具 set_system_prompt）");
+        new AlertDialog.Builder(this).setTitle("能力与连接状态").setMessage(sb.toString()).setPositiveButton("确定", null).show();
+    }
+
+    void showSystemPromptInfo() {
+        String text = "（读取失败）";
+        try {
+            File p = new File(new File(new File(filesDir, "dsh-home"), "profiles/web"), "cordis.patch.yml");
+            String s = new String(Files.readAllBytes(p.toPath()), StandardCharsets.UTF_8);
+            int i = s.indexOf("personaPrefix:");
+            if (i >= 0) {
+                int lineEnd = s.indexOf('\n', i);
+                int j = s.indexOf('|', i);
+                int start = (j >= 0 && j < lineEnd + 2) ? s.indexOf('\n', j) + 1 : lineEnd + 1;
+                String[] lines = s.substring(start).split("\n");
+                StringBuilder sb = new StringBuilder();
+                for (int k = 0; k < lines.length; k++) {
+                    String ln = lines[k];
+                    if (ln.trim().isEmpty()) { sb.append("\n"); continue; }
+                    if (!ln.startsWith("      ")) break;
+                    sb.append(ln.substring(6)).append("\n");
+                }
+                text = sb.toString().trim();
+            }
+        } catch (Throwable t) { text = "读取失败: " + t; }
+        if (text.length() > 4000) text = text.substring(0, 4000) + "…";
+        AlertDialog.Builder b = new AlertDialog.Builder(this);
+        b.setTitle("当前系统提示词（personaPrefix）");
+        b.setMessage(text);
+        b.setPositiveButton("确定", null);
+        b.setNeutralButton("在对话里修改", new DialogInterface.OnClickListener() {
+            @Override public void onClick(DialogInterface d, int w) {
+                Toast.makeText(MainActivity.this, "在聊天里说：把系统提示词改成……（智能体会调用 set_system_prompt 修改）", Toast.LENGTH_LONG).show();
+            }
+        });
+        b.show();
+    }
+
+    void showEngineLog() {
+        String log = tail(logFile(this), 120);
+        new AlertDialog.Builder(this).setTitle("引擎日志（最近 120 行）").setMessage(log).setPositiveButton("确定", null).show();
+    }
+
+    void checkOfficialUpdates() {
+        Toast.makeText(this, "正在检查官方更新…", Toast.LENGTH_SHORT).show();
+        new Thread(new Runnable() { @Override public void run() {
+            String msg;
+            try {
+                java.net.HttpURLConnection c = (java.net.HttpURLConnection) new URL("https://registry.npmjs.org/-/package/@deepseek-ai~dsh/dist-tags").openConnection();
+                c.setConnectTimeout(8000);
+                c.setReadTimeout(8000);
+                InputStream in = c.getInputStream();
+                java.io.ByteArrayOutputStream bo = new java.io.ByteArrayOutputStream();
+                byte[] buf = new byte[4096];
+                int n;
+                while ((n = in.read(buf)) > 0) bo.write(buf, 0, n);
+                in.close();
+                msg = "npm @deepseek-ai/dsh dist-tags:\n" + bo.toString("UTF-8");
+            } catch (Throwable t) { msg = "检查失败：" + t; }
+            final String fm = msg;
+            new Handler(Looper.getMainLooper()).post(new Runnable() { @Override public void run() {
+                new AlertDialog.Builder(MainActivity.this).setTitle("官方更新").setMessage(fm).setPositiveButton("确定", null).show();
+            } });
+        } }).start();
+    }
+
+    void showAbout() {
+        String about = "DSH Mobile 1.0.0\n"
+                + "包名: " + getPackageName() + "\n"
+                + "内置官方引擎: @deepseek-ai/dsh 0.3.0-rc.5（完整官方插件集）\n"
+                + "界面: DeepSeek Harness 官方 Web UI（手机竖屏自适应；平板/横屏自动桌面布局）\n"
+                + "引擎: 本地 127.0.0.1:38471 + 内置 WebView\n"
+                + "设备桥: 本地 127.0.0.1:38472（令牌保护）\n"
+                + "工具: MCP device（Shizuku/Termux/提示词/重启/日志）+ adb（无线调试）+ memory + thinking\n"
+                + "数据: files/dsh-home（AGENTS / skills / memory / sessions 已从旧 DSH 迁移）";
+        new AlertDialog.Builder(this).setTitle("关于 DSH Mobile").setMessage(about).setPositiveButton("确定", null).show();
+    }
+
+    /** The web client opens its login popup with window.open(about:blank) then popup.location.replace(url);
+     *  Chromium blocks that cross-origin navigation once the client clears popup.opener. So the page's
+     *  window.open is replaced with a bridge-backed proxy that hands the URL to the native login dialog. */
+    void injectWindowOpen(WebView v) {
+        if (v == null) return;
+        String js = "(function(){if(window.__dshOpenWrapped)return;window.__dshOpenWrapped=true;"
+                + "window.open=function(u,n,f){var s=String(u||'');"
+                + "if(s.indexOf('http')===0){try{window.DSHMobile.openLogin(s)}catch(e){}}"
+                + "var loc={replace:function(x){try{window.DSHMobile.openLogin(String(x))}catch(e){}},assign:function(x){try{window.DSHMobile.openLogin(String(x))}catch(e){}}};"
+                + "return {opener:null,closed:false,location:loc,close:function(){try{window.DSHMobile.closeLogin()}catch(e){}}};};"
+                + "})()";
+        v.evaluateJavascript(js, null);
+    }
+
+    /** Export dsh-home (AGENTS/skills/memory/sessions/profiles...) as a zip into shared Download. */
+    void backupDataZip() {
+        Toast.makeText(this, "正在备份数据（zip）…", Toast.LENGTH_SHORT).show();
+        new Thread(new Runnable() {
+            @Override public void run() {
+                String msg;
+                try {
+                    String ts = new java.text.SimpleDateFormat("yyyyMMdd-HHmmss", java.util.Locale.US).format(new java.util.Date());
+                    String name = "DSH-Mobile-backup-" + ts + ".zip";
+                    ContentValues v = new ContentValues();
+                    v.put(MediaStore.Downloads.DISPLAY_NAME, name);
+                    v.put(MediaStore.Downloads.MIME_TYPE, "application/zip");
+                    v.put(MediaStore.Downloads.RELATIVE_PATH, "Download");
+                    Uri uri = getContentResolver().insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, v);
+                    if (uri == null) throw new Exception("MediaStore insert failed");
+                    OutputStream os = getContentResolver().openOutputStream(uri);
+                    ZipOutputStream zos = new ZipOutputStream(os);
+                    int[] count = new int[]{0};
+                    zipDir(zos, new File(filesDir, "dsh-home"), "", count);
+                    zos.close();
+                    msg = "已导出备份到 Download/" + name + "（" + count[0] + " 个文件；不含账号凭据与 node_modules）";
+                } catch (Throwable t) { msg = "备份失败：" + t; }
+                final String fm = msg;
+                runOnUiThread(new Runnable() { @Override public void run() { Toast.makeText(MainActivity.this, fm, Toast.LENGTH_LONG).show(); } });
+            }
+        }, "dsh-backup").start();
+    }
+
+    /** Import a DSH Mobile backup zip (exported by backupDataZip) back into dsh-home. */
+    void importBackupZip(final Uri uri) {
+        if (uri == null) return;
+        Toast.makeText(this, "正在导入备份…", Toast.LENGTH_SHORT).show();
+        new Thread(new Runnable() {
+            @Override public void run() {
+                try {
+                    File dsh = new File(filesDir, "dsh-home");
+                    String root = dsh.getCanonicalPath() + File.separator;
+                    ZipInputStream zis = new ZipInputStream(getContentResolver().openInputStream(uri));
+                    byte[] buf = new byte[32768];
+                    ZipEntry e;
+                    int count = 0;
+                    while ((e = zis.getNextEntry()) != null) {
+                        String name = e.getName();
+                        if (name == null || name.isEmpty() || name.startsWith("/") || name.contains("..")) continue;
+                        if (name.equals("node_modules") || name.contains("/node_modules/") || name.startsWith("node_modules/")) continue;
+                        if (name.startsWith(".credentials") || name.startsWith("llm-deepseek")) continue;
+                        File out = new File(dsh, name);
+                        if (!out.getCanonicalPath().startsWith(root)) continue;
+                        if (e.isDirectory()) { out.mkdirs(); continue; }
+                        File parent = out.getParentFile();
+                        if (parent != null) parent.mkdirs();
+                        FileOutputStream fos = new FileOutputStream(out);
+                        int n;
+                        while ((n = zis.read(buf)) > 0) fos.write(buf, 0, n);
+                        fos.close();
+                        count++;
+                    }
+                    zis.close();
+                    final String fmsg = "已导入 " + count + " 个文件，正在重启引擎…";
+                    runOnUiThread(new Runnable() { @Override public void run() {
+                        Toast.makeText(MainActivity.this, fmsg, Toast.LENGTH_LONG).show();
+                        restartEngine();
+                    } });
+                } catch (Throwable t) {
+                    final String fm = "导入失败：" + t;
+                    runOnUiThread(new Runnable() { @Override public void run() { Toast.makeText(MainActivity.this, fm, Toast.LENGTH_LONG).show(); } });
+                }
+            }
+        }, "dsh-import").start();
+    }
+
+    static void zipDir(ZipOutputStream zos, File dir, String prefix, int[] count) throws Exception {
+        File[] list = dir.listFiles();
+        if (list == null) return;
+        for (File f : list) {
+            String name = f.getName();
+            if (name.startsWith(".credentials") || name.startsWith(".anonymous") || name.equals("node_modules") || name.equals("cache") || name.equals("logs") || name.equals("llm-deepseek") || name.startsWith("cordis.patch.yml.bak")) continue;
+            if (f.isDirectory()) {
+                zipDir(zos, f, prefix + name + "/", count);
+            } else {
+                if (f.length() > 30L * 1024 * 1024) continue;
+                zos.putNextEntry(new ZipEntry(prefix + name));
+                FileInputStream in = new FileInputStream(f);
+                byte[] buf = new byte[32768];
+                int n;
+                while ((n = in.read(buf)) > 0) zos.write(buf, 0, n);
+                in.close();
+                zos.closeEntry();
+                count[0]++;
+            }
+        }
+    }
+
+    void exportConfigFile() {
+        new Thread(new Runnable() { @Override public void run() {
+            String msg;
+            try {
+                File f = new File(new File(new File(filesDir, "dsh-home"), "profiles/web"), "cordis.patch.yml");
+                byte[] data = Files.readAllBytes(f.toPath());
+                ContentValues v = new ContentValues();
+                v.put(MediaStore.Downloads.DISPLAY_NAME, "cordis.patch.yml");
+                v.put(MediaStore.Downloads.MIME_TYPE, "text/plain");
+                v.put(MediaStore.Downloads.RELATIVE_PATH, "Download/DSH-Mobile-config");
+                Uri uri = getContentResolver().insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, v);
+                if (uri == null) throw new Exception("MediaStore insert failed");
+                OutputStream os = getContentResolver().openOutputStream(uri);
+                os.write(data);
+                os.close();
+                msg = "已导出到 Download/DSH-Mobile-config/cordis.patch.yml（可在文件管理器打开编辑，改完用「配置文件→导入」）";
+            } catch (Throwable t) { msg = "导出失败：" + t; }
+            final String fm = msg;
+            runOnUiThread(new Runnable() { @Override public void run() { Toast.makeText(MainActivity.this, fm, Toast.LENGTH_LONG).show(); } });
+        } }, "dsh-export-cfg").start();
+    }
+
+    void importConfigFile(final Uri uri) {
+        new Thread(new Runnable() { @Override public void run() {
+            String msg;
+            try {
+                InputStream in = getContentResolver().openInputStream(uri);
+                java.io.ByteArrayOutputStream bo = new java.io.ByteArrayOutputStream();
+                byte[] buf = new byte[8192];
+                int n;
+                while ((n = in.read(buf)) > 0) bo.write(buf, 0, n);
+                in.close();
+                byte[] data = bo.toByteArray();
+                if (data.length == 0) throw new Exception("文件为空");
+                File f = new File(new File(new File(filesDir, "dsh-home"), "profiles/web"), "cordis.patch.yml");
+                try { Files.write(java.nio.file.Paths.get(f.getPath() + ".bak." + System.currentTimeMillis()), Files.readAllBytes(f.toPath())); } catch (Throwable t) {}
+                OutputStream os = new FileOutputStream(f);
+                os.write(data);
+                os.close();
+                msg = "已导入配置并重启引擎…";
+                final String fm = msg;
+                runOnUiThread(new Runnable() { @Override public void run() {
+                    Toast.makeText(MainActivity.this, fm, Toast.LENGTH_LONG).show();
+                    restartEngine();
+                } });
+            } catch (Throwable t) {
+                final String fm = "导入失败：" + t;
+                runOnUiThread(new Runnable() { @Override public void run() { Toast.makeText(MainActivity.this, fm, Toast.LENGTH_LONG).show(); } });
+            }
+        } }, "dsh-import-cfg").start();
+    }
+
+    String engineCheckReport() {
+        StringBuilder sb = new StringBuilder();
+        File engineDir = new File(filesDir, "engine");
+        File dshPkg = new File(engineDir, "node_modules/@deepseek-ai/dsh/package.json");
+        File binJs = new File(engineDir, "node_modules/@deepseek-ai/dsh/lib/bin.js");
+        File nm = new File(engineDir, "node_modules");
+        String[] top = nm.list();
+        sb.append("引擎目录: ").append(engineDir.exists() ? "存在" : "缺失").append("\n");
+        sb.append("核心包 @deepseek-ai/dsh: ").append(dshPkg.exists() ? "正常" : "缺失").append("\n");
+        sb.append("入口 bin.js: ").append(binJs.exists() ? "正常" : "缺失").append("\n");
+        sb.append("node_modules 顶层条目: ").append(top != null ? top.length : 0).append("\n");
+        sb.append("引擎版本: ");
+        try {
+            File vf = new File(engineDir, "engine-version.txt");
+            sb.append(vf.exists() ? new String(Files.readAllBytes(vf.toPath()), StandardCharsets.UTF_8).trim() : "(无)");
+        } catch (Throwable t) { sb.append("?"); }
+        sb.append("\nNode 运行时: ").append(new File(nativeDir, "libnodejs.so").exists() ? "libnodejs.so（Termux Node 24.24）" : "libdshnode.so");
+        sb.append("\n引擎进程: ").append(engineAlive ? (engine != null ? ("运行中 PID " + pidOf(engine)) : "运行中（复用已有引擎）") : "未运行");
+        sb.append("\n\n若异常可用「重新解压引擎」从 APK 内置官方引擎修复（保留 dsh-home 数据）。");
+        return sb.toString();
+    }
+
+    void repairEngineFromApk() {
+        setStatus("正在重新解压官方引擎（约 30-60 秒）…");
+        Thread t = new Thread(new Runnable() {
+            @Override public void run() {
+                try {
+                    engineStopping = true;
+                    try { if (engine != null) engine.destroy(); } catch (Throwable x) {}
+                    Thread.sleep(600);
+                    File engineDir = new File(filesDir, "engine");
+                    deleteTree(engineDir);
+                    unzip(getAssets().open("engine.zip"), engineDir);
+                    writeText(new File(engineDir, ".extracted"), "1");
+                    engineStopping = false;
+                    autoRestarts = 0;
+                    runEngine();
+                    runOnUiThread(new Runnable() { @Override public void run() {
+                        Toast.makeText(MainActivity.this, "引擎已重新解压并重启", Toast.LENGTH_SHORT).show();
+                    } });
+                } catch (Throwable ex) {
+                    engineStopping = false;
+                    setStatus("引擎修复失败：" + ex);
+                }
+            }
+        }, "dsh-repair");
+        t.setDaemon(true);
+        t.start();
+    }
+
+    /** Inject AI-added quick buttons (files/ui-buttons.json) into the official web page. */
+    void applyAiButtons() {
+        if (web == null) return;
+        String json = "[]";
+        try {
+            File f = new File(filesDir, "ui-buttons.json");
+            if (f.exists()) {
+                String s = new String(Files.readAllBytes(f.toPath()), StandardCharsets.UTF_8).trim();
+                if (s.startsWith("[")) json = s;
+            }
+        } catch (Throwable t) {}
+        final String js = "(function(){try{var btns=" + json + ";var old=document.getElementById('dshm-ai-buttons');"
+                + "if(old&&old.parentNode)old.parentNode.removeChild(old);if(!btns||!btns.length)return;"
+                + "var wrap=document.createElement('div');wrap.id='dshm-ai-buttons';"
+                + "wrap.style.cssText='position:fixed;left:6px;top:140px;z-index:99999;display:flex;flex-direction:column;gap:6px;max-width:46vw;';"
+                + "btns.forEach(function(b){var el=document.createElement('button');el.textContent=b.label;"
+                + "el.style.cssText='background:rgba(31,111,235,0.92);color:#fff;border:0;border-radius:14px;padding:6px 10px;font-size:12px;box-shadow:0 2px 6px rgba(0,0,0,.25);text-align:left;';"
+                + "el.onclick=function(){try{if(b.type==='url'){window.open(b.action,'_blank');}else if(b.type==='settings'){window.DSHMobile.openSettings();}else{eval(b.action);}}catch(e){}};"
+                + "wrap.appendChild(el);});document.body.appendChild(wrap);}catch(e){}})()";
+        final String j = js;
+        runOnUiThread(new Runnable() { @Override public void run() { web.evaluateJavascript(j, null); } });
+    }
+
+    /** Mode picker: scrollable list of built-in + custom session modes. */
+    void showModePicker() {
+        try {
+            final List<String> labels = new ArrayList<String>();
+            final List<String> ids = new ArrayList<String>();
+            final List<String> names = new ArrayList<String>();
+            final List<String> prompts = new ArrayList<String>();
+            String cur = "default";
+            try { cur = getSharedPreferences("dsh_mobile", MODE_PRIVATE).getString("mode_current", "default"); } catch (Throwable t) {}
+            String[][] bi = new String[][]{
+                    {"default", "默认", ""},
+                    {"phone", "手机操作", "Focus on getting things done on this phone with the device tools: settings, apps, notifications, messages, files, media and operating other apps on screen. Prefer doing the task over explaining how to do it, and keep the user informed in one line per step."},
+                    {"code", "编程", "You are a programming assistant. Work in your private home folder with the shell and file tools: write, run and debug code and scripts, and explain briefly. The shell is Android's /system/bin/sh with toybox; there is no root and often no compilers or interpreters, so check what exists (e.g. command -v python3) before relying on it. Show code in fenced blocks."},
+                    {"chat", "只聊天", "This is a chat conversation: answer from your own knowledge, and use web search or web fetch when current or external information would help. You cannot act on the phone, read its data or run commands here."}};
+            for (String[] m : bi) {
+                ids.add(m[0]); names.add(m[1]); prompts.add(m[2]);
+                labels.add(m[1] + (m[0].equals(cur) ? "   ▶ 当前" : ""));
+            }
+            try {
+                File f = new File(filesDir, "session-modes.json");
+                if (f.exists()) {
+                    JSONArray arr = new JSONArray(new String(Files.readAllBytes(f.toPath()), StandardCharsets.UTF_8));
+                    for (int i = 0; i < arr.length(); i++) {
+                        JSONObject o = arr.getJSONObject(i);
+                        String id = o.optString("id"); String nm = o.optString("name", ""); String pm = o.optString("prompt", "");
+                        ids.add(id); names.add(nm); prompts.add(pm);
+                        labels.add((nm.isEmpty() ? "（未命名）" : nm) + "（自定义）" + (id.equals(cur) ? "   ▶ 当前" : ""));
+                    }
+                }
+            } catch (Throwable t) {}
+            labels.add("管理会话模式…（新建 / 编辑 / 删除）");
+            labels.add("官方模式（标准 / 聊天 / PTC / 极简 / 创造）…");
+            final ListView lv = new ListView(this);
+            lv.setAdapter(new ArrayAdapter<String>(this, android.R.layout.simple_list_item_1, labels));
+            final AlertDialog dlg = new AlertDialog.Builder(this).setTitle("选择会话模式").setView(lv).setNegativeButton("关闭", null).create();
+            lv.setOnItemClickListener(new AdapterView.OnItemClickListener() {
+                @Override public void onItemClick(AdapterView<?> parent, View view, int pos, long id) {
+                    try {
+                        if (pos < ids.size()) {
+                            applyModeAndRestart(ids.get(pos), names.get(pos), prompts.get(pos));
+                            Toast.makeText(MainActivity.this, "已选择模式：" + names.get(pos) + "（正在重启引擎…）", Toast.LENGTH_LONG).show();
+                        } else if (pos == ids.size()) {
+                            startActivity(new Intent(MainActivity.this, SettingPageActivity.class).putExtra("page", "mode"));
+                        } else {
+                            openOfficialModeMenu();
+                        }
+                        dlg.dismiss();
+                    } catch (Throwable t) {}
+                }
+            });
+            dlg.show();
+        } catch (Throwable t) { dlog("showModePicker err " + t); }
+    }
+
+    void openOfficialModeMenu() {
+        if (web == null) return;
+        String js = "(function(){try{var els=document.querySelectorAll('button,[role=button]');for(var i=0;i<els.length;i++){var s=(els[i].innerText||els[i].textContent||'').trim();if(/^(标准模式|聊天模式|PTC 模式|极简模式|创造模式)$/.test(s)){els[i].click();return;}}for(var j=0;j<els.length;j++){var s2=(els[j].innerText||els[j].textContent||'').trim();if(s2.indexOf('模式')>=0&&s2.length<=12){els[j].click();return;}}}catch(e){}})()";
+        runOnUiThread(new Runnable() { @Override public void run() { try { web.evaluateJavascript(js, null); } catch (Throwable t) {} } });
+    }
+
+    String removeModeBlock(String t) {
+        try {
+            int s = t.indexOf("<!--DSH_MODE-->");
+            int e = t.indexOf("<!--/DSH_MODE-->");
+            if (s >= 0 && e > s) {
+                int ee = e + "<!--/DSH_MODE-->".length();
+                t = (t.substring(0, s) + t.substring(ee)).trim();
+            }
+        } catch (Throwable th) {}
+        return t;
+    }
+    String readPrefixText() {
+        try {
+            File p = new File(new File(new File(filesDir, "dsh-home"), "profiles/web"), "cordis.patch.yml");
+            String s = new String(Files.readAllBytes(p.toPath()), StandardCharsets.UTF_8);
+            int i = s.indexOf("personaPrefix:");
+            if (i < 0) return "";
+            int lineEnd = s.indexOf('\n', i);
+            int j = s.indexOf('|', i);
+            int start = (j >= 0 && j < lineEnd + 2) ? s.indexOf('\n', j) + 1 : lineEnd + 1;
+            String[] lines = s.substring(start).split("\n");
+            StringBuilder sb = new StringBuilder();
+            for (int k = 0; k < lines.length; k++) {
+                String ln = lines[k];
+                if (ln.trim().isEmpty()) { sb.append("\n"); continue; }
+                if (!ln.startsWith("      ")) break;
+                sb.append(ln.substring(6)).append("\n");
+            }
+            return sb.toString().trim();
+        } catch (Throwable t) { return ""; }
+    }
+    String writePrefixText(String text) {
+        try {
+            File p = new File(new File(new File(filesDir, "dsh-home"), "profiles/web"), "cordis.patch.yml");
+            String s = new String(Files.readAllBytes(p.toPath()), StandardCharsets.UTF_8);
+            Files.write(java.nio.file.Paths.get(p.getPath() + ".bak." + System.currentTimeMillis()), s.getBytes(StandardCharsets.UTF_8));
+            String[] lines = s.split("\n", -1);
+            int idx = -1;
+            for (int i = 0; i < lines.length; i++) { if (lines[i].trim().startsWith("personaPrefix:")) { idx = i; break; } }
+            if (idx < 0) return "未找到 personaPrefix 行";
+            int base = 0;
+            while (base < lines[idx].length() && lines[idx].charAt(base) == ' ') base++;
+            int end = idx + 1;
+            while (end < lines.length) {
+                String ln = lines[end];
+                if (ln.trim().isEmpty()) { end++; continue; }
+                int ind = 0;
+                while (ind < ln.length() && ln.charAt(ind) == ' ') ind++;
+                if (ind <= base) break;
+                end++;
+            }
+            StringBuilder sb = new StringBuilder();
+            for (int i = 0; i < idx; i++) sb.append(lines[i]).append("\n");
+            sb.append("    personaPrefix: |-\n");
+            String[] tls = text.split("\n", -1);
+            for (int i = 0; i < tls.length; i++) sb.append(tls[i].isEmpty() ? "" : "      " + tls[i]).append("\n");
+            for (int i = end; i < lines.length; i++) { sb.append(lines[i]); if (i < lines.length - 1) sb.append("\n"); }
+            Files.write(p.toPath(), sb.toString().getBytes(StandardCharsets.UTF_8));
+            return null;
+        } catch (Throwable t) { return String.valueOf(t); }
+    }
+    void applyModeAndRestart(String id, String name, String prompt) {
+        String t = readPrefixText();
+        t = removeModeBlock(t);
+        if (prompt != null && prompt.trim().length() > 0) {
+            t = t + "\n\n<!--DSH_MODE-->\n【会话模式：" + name + "】\n" + prompt.trim() + "\n<!--/DSH_MODE-->";
+        }
+        writePrefixText(t);
+        try { getSharedPreferences("dsh_mobile", MODE_PRIVATE).edit().putString("mode_current", id == null ? "default" : id).commit(); } catch (Throwable t2) {}
+        restartEngine();
+    }
+
+    void showLoginPage(final String url) {
+        runOnUiThread(new Runnable() {
+            @Override public void run() {
+                try {
+                    if (loginWeb == null) {
+                        WebView popup = createLoginWebView();
+                        if (popup != null) popup.loadUrl(url);
+                    } else {
+                        loginWeb.loadUrl(url);
+                    }
+                    dlog("showLoginPage " + url);
+                } catch (Throwable t) { dlog("showLoginPage failed: " + t); }
+            }
+        });
+    }
+
+    /** Read the current login URL and the WeChat qrconnect URL from the login page DOM. */
+    void refreshLoginInfo() {
+        final WebView w = loginWeb;
+        if (w == null) return;
+        String js = "(function(){var res={url:location.href,qr:''};try{var a=[];"
+                + "document.querySelectorAll('iframe').forEach(function(f){if(f.src)a.push(f.src)});"
+                + "document.querySelectorAll('img').forEach(function(i){if(i.src)a.push(i.src)});"
+                + "var h=document.documentElement.innerHTML;var i0=h.indexOf('open.weixin.qq.com');"
+                + "if(i0>=0){var seg=h.slice(i0-8,i0+700);var e=seg.length;var q1=seg.indexOf('\"');var q2=seg.indexOf(\"'\");if(q1>=0)e=Math.min(e,q1);if(q2>=0)e=Math.min(e,q2);"
+                + "a.unshift(('https://'+seg.slice(0,e)).replace(/&amp;/g,'&'));}"
+                + "for(var k=0;k<a.length;k++){var u=a[k].replace(/&amp;/g,'&');if(u.indexOf('qrconnect')>=0||u.indexOf('open.weixin.qq.com')>=0){res.qr=u;break}}"
+                + "}catch(e){}return JSON.stringify(res)})()";
+        w.evaluateJavascript(js, new ValueCallback<String>() {
+            @Override public void onReceiveValue(String value) {
+                try {
+                    Object v = new JSONTokener(value).nextValue();
+                    if (v instanceof String) {
+                        JSONObject j = new JSONObject((String) v);
+                        String u = j.optString("url", "");
+                        if (u != null && u.startsWith("http")) loginPageUrl = u;
+                        String q = j.optString("qr", "");
+                        if (q != null && q.startsWith("http")) loginQrUrl = q;
+                    }
+                } catch (Throwable t) { Log.w(TAG, "login info parse: " + t); }
+            }
+        });
+    }
+
+    /** Switch the authorize page to the account login page and then to its WeChat QR panel; screenshot it to the gallery. */
+    void saveLoginQrAndOpenWeChat() {
+        final WebView w = loginWeb;
+        if (w == null) { Toast.makeText(this, "登录窗口已关闭", Toast.LENGTH_SHORT).show(); return; }
+        String js = "(function(){try{"
+                + "var all=function(){return Array.prototype.slice.call(document.querySelectorAll('button,a,[role=button],div,span'))};"
+                + "var clickBy=function(w2,maxLen){var els=all();for(var i=0;i<els.length;i++){var e=els[i];var t=(e.innerText||e.textContent||'').trim();if(t.length>0&&t.length<=maxLen){for(var k=0;k<w2.length;k++){if(t.indexOf(w2[k])>=0){try{e.click();return t}catch(_){}}}}}return ''};"
+                + "var a=clickBy(['切换','其他账号'],20);"
+                + "if(a){setTimeout(function(){clickBy(['微信','WeChat'],16)},1600);return 'switched:'+a;}"
+                + "var b=clickBy(['微信','WeChat'],16);return b?('clicked:'+b):'none';"
+                + "}catch(e){return 'err:'+e}})()";
+        w.evaluateJavascript(js, new ValueCallback<String>() {
+            @Override public void onReceiveValue(String v) {
+                dlog("login-switch " + v);
+                new Handler(Looper.getMainLooper()).postDelayed(new Runnable() {
+                    @Override public void run() { captureLoginQrAndOpenWeChat(); }
+                }, 3600);
+            }
+        });
+    }
+
+    /** Screenshot the login page (contains the WeChat QR code) into the gallery and open WeChat. */
+    void captureLoginQrAndOpenWeChat() {
+        final WebView w = loginWeb;
+        if (w == null) return;
+        try {
+            int wd = w.getWidth(), hd = w.getHeight();
+            if (wd <= 0 || hd <= 0) { Toast.makeText(this, "登录页还没加载完", Toast.LENGTH_SHORT).show(); return; }
+            Bitmap bmp = Bitmap.createBitmap(wd, hd, Bitmap.Config.ARGB_8888);
+            Canvas c = new Canvas(bmp);
+            w.draw(c);
+            ContentValues v = new ContentValues();
+            v.put(MediaStore.Images.Media.DISPLAY_NAME, "DSH-login-qr-" + System.currentTimeMillis() + ".png");
+            v.put(MediaStore.Images.Media.MIME_TYPE, "image/png");
+            v.put(MediaStore.Images.Media.RELATIVE_PATH, "Pictures/DSH Mobile");
+            Uri uri = getContentResolver().insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, v);
+            if (uri == null) throw new Exception("insert failed");
+            OutputStream os = getContentResolver().openOutputStream(uri);
+            bmp.compress(Bitmap.CompressFormat.PNG, 100, os);
+            os.flush();
+            os.close();
+            dlog("qr saved " + uri);
+            Toast.makeText(this, "登录二维码截图已存到相册（Pictures/DSH Mobile）。请打开微信 → 扫一扫 → 右上角相册 → 选这张图完成登录", Toast.LENGTH_LONG).show();
+            openWeChatScan();
+        } catch (Throwable t) {
+            dlog("qr save failed: " + t);
+            Toast.makeText(this, "保存失败：" + t, Toast.LENGTH_LONG).show();
+        }
+    }
+
+    void openWeChatScan() {
+        try {
+            Intent i = new Intent(Intent.ACTION_VIEW, Uri.parse("weixin://scanqrcode"));
+            i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            startActivity(i);
+            dlog("wechat scanqrcode ok");
+            return;
+        } catch (Throwable t) { dlog("scanqrcode failed: " + t); }
+        try {
+            Intent i = getPackageManager().getLaunchIntentForPackage("com.tencent.mm");
+            if (i != null) {
+                i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                startActivity(i);
+                dlog("wechat launched");
+                Toast.makeText(this, "已打开微信：请点扫一扫 → 右上角相册 → 选刚保存的图片", Toast.LENGTH_LONG).show();
+                return;
+            }
+        } catch (Throwable t) { dlog("wechat launch failed: " + t); }
+        Toast.makeText(this, "没找到微信", Toast.LENGTH_SHORT).show();
+    }
+
+    /** Try to open the WeChat authorization link directly in WeChat; fall back to the gallery-scan path. */
+    void openLoginInWeChat() {
+        final WebView w = loginWeb;
+        if (w == null) { Toast.makeText(this, "登录窗口已关闭", Toast.LENGTH_SHORT).show(); return; }
+        refreshLoginInfo();
+        String qr = (loginQrUrl != null && loginQrUrl.startsWith("http")) ? loginQrUrl : null;
+        if (qr != null) {
+            try {
+                Intent i = new Intent(Intent.ACTION_VIEW, Uri.parse(qr));
+                i.setPackage("com.tencent.mm");
+                i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                startActivity(i);
+                dlog("wechat pkg qr ok");
+                Toast.makeText(this, "已用微信打开授权链接，请在微信中确认授权", Toast.LENGTH_LONG).show();
+                return;
+            } catch (Throwable t) { dlog("wechat pkg qr failed: " + t); }
+            try {
+                Intent i = new Intent(Intent.ACTION_VIEW, Uri.parse(qr));
+                i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                startActivity(i);
+                dlog("browser qr ok");
+                Toast.makeText(this, "已打开微信授权链接（若跳到微信请直接确认）", Toast.LENGTH_LONG).show();
+                return;
+            } catch (Throwable t) { dlog("browser qr failed: " + t); }
+        }
+        Toast.makeText(this, "改用相册扫码方式登录…", Toast.LENGTH_SHORT).show();
+        saveLoginQrAndOpenWeChat();
+    }
+
+    void startCameraShot() {
+        try {
+            ContentValues v = new ContentValues();
+            v.put(MediaStore.Images.Media.DISPLAY_NAME, "DSH_" + System.currentTimeMillis() + ".jpg");
+            v.put(MediaStore.Images.Media.MIME_TYPE, "image/jpeg");
+            v.put(MediaStore.Images.Media.RELATIVE_PATH, "Pictures/DSH Mobile");
+            Uri out = getContentResolver().insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, v);
+            if (out == null) { finishFileChoice(cameraUris.isEmpty() ? null : cameraUris.toArray(new Uri[0])); return; }
+            currentCameraUri = out;
+            Intent i = new Intent(MediaStore.ACTION_IMAGE_CAPTURE);
+            i.putExtra(MediaStore.EXTRA_OUTPUT, out);
+            i.addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION | Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            startActivityForResult(i, REQ_CAMERA);
+        } catch (Throwable t) {
+            finishFileChoice(cameraUris.isEmpty() ? null : cameraUris.toArray(new Uri[0]));
+        }
+    }
+
+    void promptMoreCamera() {
+        AlertDialog.Builder b = new AlertDialog.Builder(this);
+        b.setTitle("已拍摄 " + cameraUris.size() + " 张照片");
+        b.setPositiveButton("继续拍下一张", new DialogInterface.OnClickListener() { @Override public void onClick(DialogInterface d, int w) { startCameraShot(); } });
+        b.setNeutralButton("完成并添加", new DialogInterface.OnClickListener() { @Override public void onClick(DialogInterface d, int w) { finishFileChoice(cameraUris.toArray(new Uri[cameraUris.size()])); } });
+        b.setNegativeButton("取消", new DialogInterface.OnClickListener() { @Override public void onClick(DialogInterface d, int w) { finishFileChoice(null); } });
+        b.setOnCancelListener(new DialogInterface.OnCancelListener() { @Override public void onCancel(DialogInterface d) { finishFileChoice(cameraUris.toArray(new Uri[cameraUris.size()])); } });
+        b.show();
+    }
+
+    void startDocumentPicker() {
+        try {
+            Intent i = new Intent(Intent.ACTION_GET_CONTENT);
+            i.addCategory(Intent.CATEGORY_OPENABLE);
+            i.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
+            boolean image = false;
+            String[] acc = fileChooserParams != null ? fileChooserParams.getAcceptTypes() : null;
+            if (acc != null) for (String a : acc) if (a != null && a.contains("image")) image = true;
+            i.setType(image ? "image/*" : "*/*");
+            startActivityForResult(Intent.createChooser(i, "选择文件"), REQ_FILE);
+        } catch (Throwable t) { finishFileChoice(null); }
+    }
+
+    void setStatus(final String text) {
+        runOnUiThread(new Runnable() {
+            @Override public void run() {
+                if (text == null || text.isEmpty()) { status.setVisibility(View.GONE); return; }
+                status.setVisibility(View.VISIBLE);
+                status.setText(text);
+            }
+        });
+    }
+
+    void startEngineThread() {
+        Thread t = new Thread(new Runnable() { @Override public void run() { runEngine(); } }, "dsh-engine");
+        t.setDaemon(true);
+        t.start();
+    }
+
+    /** Engine log lives in the app's external files dir when available so adb can read it for debugging. */
+    static File logFile(MainActivity a) {
+        File d = a.getExternalFilesDir(null);
+        if (d == null) d = a.getFilesDir();
+        d.mkdirs();
+        return new File(d, "engine.log");
+    }
+
+    /** Restart the engine process (called from the device bridge when the agent reloads config/plugins). */
+    void restartEngine() {
+        setStatus("正在重启引擎…");
+        engineStopping = true;
+        Thread t = new Thread(new Runnable() { @Override public void run() {
+            try { if (engine != null) { engine.destroy(); } } catch (Throwable x) {}
+            try { Thread.sleep(700); } catch (InterruptedException ie) {}
+            autoRestarts = 0;
+            engineStopping = false;
+            runEngine();
+        } }, "dsh-restart");
+        t.setDaemon(true);
+        t.start();
+    }
+
+    void runEngine() {
+        try {
+            File engineDir = new File(filesDir, "engine");
+            File markerE = new File(engineDir, ".extracted");
+            File dshPkg = new File(engineDir, "node_modules/@deepseek-ai/dsh/package.json");
+            if (!markerE.exists() || !dshPkg.exists()) {
+                setStatus("正在解压引擎（首次启动，约 300MB）…");
+                deleteTree(engineDir);
+                unzip(getAssets().open("engine.zip"), engineDir);
+                writeText(markerE, "1");
+            }
+            File hmarker = new File(filesDir, ".home-extracted-v4");
+            if (!hmarker.exists()) {
+                setStatus("正在准备运行环境…");
+                unzip(getAssets().open("dshhome.zip"), filesDir);
+                writeText(hmarker, "1");
+            }
+            File realHome = new File(filesDir, "home");
+            File homeDir = new File(filesDir, "dsh-home");
+            File tmpDir = new File(filesDir, "tmp");
+            File binDir = new File(filesDir, "bin");
+            realHome.mkdirs(); homeDir.mkdirs(); tmpDir.mkdirs(); binDir.mkdirs();
+            File tmNode = new File(nativeDir, "libnodejs.so");
+            String nodeExe = (tmNode.exists() ? tmNode : new File(nativeDir, "libdshnode.so")).getAbsolutePath();
+            File nodeLink = new File(binDir, "node");
+            if (!Files.isRegularFile(nodeLink.toPath())) {
+                try { Files.deleteIfExists(nodeLink.toPath()); } catch (Throwable t) {}
+                try { Files.createSymbolicLink(nodeLink.toPath(), new File(nodeExe).toPath()); } catch (Throwable t) { Log.w(TAG, "symlink node: " + t); }
+            }
+            File rgLink = new File(binDir, "rg");
+            if (!Files.isRegularFile(rgLink.toPath())) {
+                try { Files.deleteIfExists(rgLink.toPath()); } catch (Throwable t) {}
+                try { Files.createSymbolicLink(rgLink.toPath(), new File(nativeDir, "librg.so").toPath()); } catch (Throwable t) { Log.w(TAG, "symlink rg: " + t); }
+            }
+
+            // Wait a moment if EngineService (boot / system restart) is currently starting the engine
+            try {
+                File lf0 = logFile(MainActivity.this);
+                String s0 = readText(new File(filesDir, "engine-url.txt"));
+                boolean urlOk0 = s0 != null && s0.startsWith("http://") && s0.contains(":" + PORT + "/") && portOpen(PORT);
+                if (!urlOk0 && lf0.exists() && System.currentTimeMillis() - lf0.lastModified() < 15000) {
+                    setStatus("正在等待引擎就绪…");
+                    for (int i = 0; i < 40; i++) {
+                        String u0 = readText(new File(filesDir, "engine-url.txt"));
+                        if (u0 != null && u0.startsWith("http://") && u0.contains(":" + PORT + "/") && portOpen(PORT)) {
+                            engineAlive = true;
+                            pendingHomeCheck = true;
+                            final String uu0 = u0.trim();
+                            runOnUiThread(new Runnable() { @Override public void run() { setStatus(null); if (!new File(filesDir, ".skip-webview-load").exists()) web.loadUrl(uu0); } });
+                            return;
+                        }
+                        try { Thread.sleep(500); } catch (InterruptedException ie) {}
+                    }
+                }
+            } catch (Throwable t) {}
+
+            // Reuse a still-running engine from a previous activity instance
+            String saved = readText(new File(filesDir, "engine-url.txt"));
+            if (saved != null && saved.startsWith("http://") && saved.contains(":" + PORT + "/") && portOpen(PORT)) {
+                engineAlive = true;
+                final String u = saved.trim();
+                pendingHomeCheck = true;
+                runOnUiThread(new Runnable() { @Override public void run() { setStatus(null); if (!new File(filesDir, ".skip-webview-load").exists()) web.loadUrl(u); else setStatus("引擎就绪（WebView 加载已禁用）:\n" + u); } });
+                return;
+            }
+
+            setStatus("正在启动引擎…");
+            File logFile = logFile(MainActivity.this);
+            try { logFile.delete(); } catch (Throwable t) {}
+            writeText(new File(filesDir, "engine-url.txt"), "");
+
+            File workDir = new File(filesDir, "work");
+            workDir.mkdirs();
+            File cacheTmp = new File(filesDir, "cache/tmp");
+            cacheTmp.mkdirs();
+            File compileCache = new File(filesDir, "cache/node-compile-cache");
+            compileCache.mkdirs();
+            List<String> cmd = new ArrayList<String>();
+            cmd.add(nodeExe);
+            cmd.add("--expose-internals");
+            cmd.add("--max-old-space-size=768");
+            cmd.add("--network-family-autoselection-attempt-timeout=1500");
+            cmd.add(new File(engineDir, "node_modules/@deepseek-ai/dsh/lib/bin.js").getAbsolutePath());
+            cmd.add("--profile"); cmd.add("web"); cmd.add("--no-open"); cmd.add("--port"); cmd.add(String.valueOf(PORT));
+            if (new File(filesDir, ".lan-access").exists()) {
+                String lan = lanIp();
+                if (lan != null) {
+                    cmd.add("--host"); cmd.add(lan);
+                    cmd.add("--trusted-host"); cmd.add(lan + ":" + PORT);
+                }
+            }
+            ProcessBuilder pb = new ProcessBuilder(cmd);
+            pb.directory(workDir);
+            Map<String, String> env = pb.environment();
+            env.put("HOME", realHome.getAbsolutePath());
+            env.put("DSH_HOME", homeDir.getAbsolutePath());
+            env.put("TMPDIR", cacheTmp.getAbsolutePath());
+            env.put("SHELL", "/system/bin/sh");
+            env.put("TZ", "Asia/Shanghai");
+            env.put("DSH_ANDROID_TZ", "Asia/Shanghai");
+            env.put("DSH_NODE_BIN", nodeExe);
+            env.put("DSH_NATIVE_DIR", nativeDir.getAbsolutePath());
+            env.put("LD_LIBRARY_PATH", nativeDir.getAbsolutePath());
+            env.put("PATH", binDir.getAbsolutePath() + ":/system/bin:/system/xbin");
+            env.put("DSH_ANDROID_PACKAGE", getPackageName());
+            env.put("DSH_ANDROID_LOCALE", java.util.Locale.getDefault().toLanguageTag());
+            env.put("DSH_TELEMETRY_DISABLED", "1");
+            env.put("NODE_COMPILE_CACHE", compileCache.getAbsolutePath());
+            env.put("NARB_DISABLE_NATIVE_CACHE", "1");
+            env.put("LANG", "C.UTF-8");
+            File ccDir = new File(filesDir, "cache/node-compile-cache");
+            ccDir.mkdirs();
+            env.put("NODE_COMPILE_CACHE", ccDir.getAbsolutePath());
+            env.put("NODE_OPTIONS", "--max-old-space-size=768 --network-family-autoselection-attempt-timeout=1500");
+            File caFile = new File(filesDir, "certs/android-ca.pem");
+            if (caFile.exists()) env.put("NODE_EXTRA_CA_CERTS", caFile.getAbsolutePath());
+            pb.redirectErrorStream(true);
+            Process p = pb.start();
+            engine = p;
+            appendLine(logFile, "=== engine started pid=" + pidOf(p) + " ===");
+            BufferedReader r = new BufferedReader(new InputStreamReader(p.getInputStream(), StandardCharsets.UTF_8));
+            Pattern pat = Pattern.compile("dsh web: (http://\\S+)");
+            String line;
+            String url = null;
+            while ((line = r.readLine()) != null) {
+                appendLine(logFile, line);
+                Matcher m = pat.matcher(line);
+                if (m.find()) {
+                    url = m.group(1);
+                    engineAlive = true;
+                    writeText(new File(filesDir, "engine-url.txt"), url);
+                    final String u = url;
+                    pendingHomeCheck = true;
+                runOnUiThread(new Runnable() { @Override public void run() { setStatus(null); if (!new File(filesDir, ".skip-webview-load").exists()) web.loadUrl(u); else setStatus("引擎就绪（WebView 加载已禁用）:\n" + u); } });
+                }
+            }
+            int code = p.waitFor();
+            engineAlive = false;
+            appendLine(logFile, "=== engine exited code=" + code + " ===");
+            if (!engineStopping && code != 0 && autoRestarts < 6) {
+                autoRestarts++;
+                final int fc = code;
+                setStatus("引擎异常退出 (code=" + fc + ")，2 秒后自动重启（" + autoRestarts + "/6）…");
+                try { Thread.sleep(2000); } catch (InterruptedException ie) {}
+                if (!engineStopping) { runEngine(); return; }
+            }
+            if (url == null || !portOpen(PORT)) {
+                setStatus("引擎已退出 (code=" + code + ")\n" + tail(logFile, 18));
+            }
+        } catch (Throwable e) {
+            Log.e(TAG, "engine failed", e);
+            setStatus("启动失败：" + e + "\n" + tail(logFile(MainActivity.this), 18));
+        }
+    }
+
+    static int pidOf(Process p) {
+        try { return (int) Process.class.getMethod("pid").invoke(p); } catch (Throwable t) { return -1; }
+    }
+
+    static void deleteTree(File f) {
+        if (f == null || !f.exists()) return;
+        File[] cs = f.listFiles();
+        if (cs != null) for (File c : cs) {
+            if (c.isDirectory()) deleteTree(c); else try { c.delete(); } catch (Throwable t) {}
+        }
+        try { f.delete(); } catch (Throwable t) {}
+    }
+
+    static String lanIp() {
+        try {
+            java.util.Enumeration<java.net.NetworkInterface> ifs = java.net.NetworkInterface.getNetworkInterfaces();
+            while (ifs != null && ifs.hasMoreElements()) {
+                java.net.NetworkInterface ni = ifs.nextElement();
+                if (ni == null || !ni.isUp() || ni.isLoopback()) continue;
+                java.util.Enumeration<java.net.InetAddress> as = ni.getInetAddresses();
+                while (as.hasMoreElements()) {
+                    java.net.InetAddress a = as.nextElement();
+                    if (a instanceof java.net.Inet4Address && a.isSiteLocalAddress() && !a.isLoopbackAddress()) return a.getHostAddress();
+                }
+            }
+        } catch (Throwable t) {}
+        return null;
+    }
+
+    String lanUrlForDisplay() {
+        String u = readText(new File(filesDir, "engine-url.txt"));
+        u = u == null ? "" : u.trim();
+        String ip = lanIp();
+        if (ip != null && u.startsWith("http://127.0.0.1")) u = u.replace("http://127.0.0.1", "http://" + ip);
+        return u;
+    }
+
+    static boolean portOpen(int port) {
+        String[] hosts = new String[]{"127.0.0.1", lanIp()};
+        for (int i = 0; i < hosts.length; i++) {
+            String h = hosts[i];
+            if (h == null) continue;
+            Socket s = new Socket();
+            try { s.connect(new InetSocketAddress(h, port), 800); return true; }
+            catch (Throwable t) { }
+            finally { try { s.close(); } catch (Throwable t) {} }
+        }
+        return false;
+    }
+
+    static void unzip(InputStream in, File dest) throws Exception {
+        ZipInputStream zis = new ZipInputStream(new BufferedInputStream(in));
+        byte[] buf = new byte[65536];
+        ZipEntry e;
+        String destCanon = dest.getCanonicalPath() + File.separator;
+        while ((e = zis.getNextEntry()) != null) {
+            String name = e.getName();
+            File out = new File(dest, name);
+            String outCanon = out.getCanonicalPath();
+            if (e.isDirectory()) { out.mkdirs(); continue; }
+            if (!outCanon.startsWith(destCanon)) continue;
+            File parent = out.getParentFile();
+            if (parent != null) parent.mkdirs();
+            OutputStream fos = new FileOutputStream(out);
+            int n;
+            while ((n = zis.read(buf)) > 0) fos.write(buf, 0, n);
+            fos.close();
+        }
+        zis.close();
+    }
+
+    static void writeText(File f, String s) {
+        try {
+            File parent = f.getParentFile();
+            if (parent != null) parent.mkdirs();
+            FileOutputStream fos = new FileOutputStream(f);
+            fos.write(s.getBytes(StandardCharsets.UTF_8));
+            fos.close();
+        } catch (Throwable t) { Log.w(TAG, "write " + f + ": " + t); }
+    }
+
+    static String readText(File f) {
+        try {
+            if (!f.exists()) return null;
+            FileInputStream in = new FileInputStream(f);
+            byte[] b = new byte[(int) Math.min(f.length(), 65536)];
+            int n = in.read(b);
+            in.close();
+            return new String(b, 0, Math.max(n, 0), StandardCharsets.UTF_8).trim();
+        } catch (Throwable t) { return null; }
+    }
+
+    static void appendLine(File f, String line) {
+        try {
+            FileOutputStream fos = new FileOutputStream(f, true);
+            fos.write((line + "\n").getBytes(StandardCharsets.UTF_8));
+            fos.close();
+        } catch (Throwable t) {}
+    }
+
+    static String tail(File f, int n) {
+        try {
+            if (!f.exists()) return "";
+            List<String> lines = new ArrayList<String>();
+            BufferedReader r = new BufferedReader(new InputStreamReader(new FileInputStream(f), StandardCharsets.UTF_8));
+            String l;
+            while ((l = r.readLine()) != null) { lines.add(l); if (lines.size() > n * 2) lines.subList(0, n).clear(); }
+            r.close();
+            int from = Math.max(0, lines.size() - n);
+            StringBuilder sb = new StringBuilder();
+            for (int i = from; i < lines.size(); i++) sb.append(lines.get(i)).append('\n');
+            return sb.toString();
+        } catch (Throwable t) { return ""; }
+    }
+}
