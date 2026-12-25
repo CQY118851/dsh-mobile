@@ -1,0 +1,222 @@
+package dev.dsh.mobile
+
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.Service
+import android.content.Intent
+import android.os.IBinder
+import java.io.BufferedReader
+import java.io.File
+import java.io.FileInputStream
+import java.io.FileOutputStream
+import java.io.InputStreamReader
+import java.net.InetSocketAddress
+import java.net.Socket
+import java.nio.charset.StandardCharsets
+import java.util.regex.Pattern
+
+/**
+ * Foreground service that keeps the app process alive and can warm the local engine in the
+ * background (boot / app update / system restart) so the app opens straight into chat.
+ */
+class EngineService : Service() {
+
+    override fun onCreate() {
+        super.onCreate()
+        createChannel()
+    }
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        createChannel()
+        try {
+            val b = Notification.Builder(this, CHANNEL_ID)
+                .setContentTitle("DSH Mobile")
+                .setContentText("DeepSeek Harness 引擎运行中")
+                .setSmallIcon(android.R.drawable.stat_notify_sync)
+                .setOngoing(true)
+            startForeground(NOTIF_ID, b.build())
+        } catch (t: Throwable) {
+        }
+        // intent == null means Android re-created the sticky service after the process was killed: warm the engine again
+        val auto = intent == null || intent.getBooleanExtra("autoStart", false)
+        if (auto) {
+            Thread({ try { ensureEngine() } catch (t: Throwable) {} }, "dsh-service-engine").start()
+        }
+        return START_STICKY
+    }
+
+    fun ensureEngine() {
+        try {
+            if (starting || portOpen(PORT)) return
+            val filesDir = filesDir
+            val ext = getExternalFilesDir(null)
+            val log = File(ext ?: filesDir, "engine.log")
+            val urlF = File(filesDir, "engine-url.txt")
+            val saved = readText(urlF)
+            if (saved != null && saved.trim().startsWith("http://") && saved.contains(":$PORT/") && portOpen(PORT)) return
+            if (log.exists() && System.currentTimeMillis() - log.lastModified() < 12000) return // the activity is probably starting it
+            val engineDir = File(filesDir, "engine")
+            if (!File(engineDir, "node_modules/@deepseek-ai/dsh/lib/bin.js").exists()) return
+            starting = true
+            try {
+                val realHome = File(filesDir, "home")
+                val homeDir = File(filesDir, "dsh-home")
+                val tmpDir = File(filesDir, "tmp")
+                val binDir = File(filesDir, "bin")
+                realHome.mkdirs(); homeDir.mkdirs(); tmpDir.mkdirs(); binDir.mkdirs()
+                val nativeDir = applicationInfo.nativeLibraryDir
+                val tmNode = File(nativeDir, "libnodejs.so")
+                val nodeExe = (if (tmNode.exists()) tmNode else File(nativeDir, "libdshnode.so")).absolutePath
+                val workDir = File(filesDir, "work"); workDir.mkdirs()
+                val cacheTmp = File(filesDir, "cache/tmp"); cacheTmp.mkdirs()
+                val cc = File(filesDir, "cache/node-compile-cache"); cc.mkdirs()
+                val cmd = ArrayList<String>()
+                cmd.add(nodeExe)
+                cmd.add("--expose-internals")
+                cmd.add("--max-old-space-size=768")
+                cmd.add("--network-family-autoselection-attempt-timeout=1500")
+                cmd.add(File(engineDir, "node_modules/@deepseek-ai/dsh/lib/bin.js").absolutePath)
+                cmd.add("--profile"); cmd.add("web"); cmd.add("--no-open"); cmd.add("--port"); cmd.add(PORT.toString())
+                if (File(filesDir, ".lan-access").exists()) {
+                    val lan = lanIp()
+                    if (lan != null) {
+                        cmd.add("--host"); cmd.add(lan)
+                        cmd.add("--trusted-host"); cmd.add("$lan:$PORT")
+                    }
+                }
+                val pb = ProcessBuilder(cmd)
+                pb.directory(workDir)
+                pb.redirectErrorStream(true)
+                val env = pb.environment()
+                env["HOME"] = realHome.absolutePath
+                env["DSH_HOME"] = homeDir.absolutePath
+                env["TMPDIR"] = cacheTmp.absolutePath
+                env["SHELL"] = "/system/bin/sh"
+                env["TZ"] = "Asia/Shanghai"
+                env["DSH_ANDROID_TZ"] = "Asia/Shanghai"
+                env["DSH_NODE_BIN"] = nodeExe
+                env["DSH_NATIVE_DIR"] = nativeDir
+                env["LD_LIBRARY_PATH"] = nativeDir
+                env["PATH"] = binDir.absolutePath + ":/system/bin:/system/xbin"
+                env["DSH_ANDROID_PACKAGE"] = packageName
+                env["DSH_ANDROID_LOCALE"] = java.util.Locale.getDefault().toLanguageTag()
+                env["DSH_TELEMETRY_DISABLED"] = "1"
+                env["NODE_EXTRA_CA_CERTS"] = File(filesDir, "certs/android-ca.pem").absolutePath
+                env["NODE_COMPILE_CACHE"] = cc.absolutePath
+                val p = pb.start()
+                appendLine(log, "=== service engine started ===")
+                val r = BufferedReader(InputStreamReader(p.inputStream, StandardCharsets.UTF_8))
+                val pat = Pattern.compile("dsh web: (http://\\S+)")
+                var line: String?
+                while (true) {
+                    line = r.readLine() ?: break
+                    appendLine(log, line)
+                    val m = pat.matcher(line)
+                    if (m.find()) writeText(urlF, m.group(1))
+                }
+                try { p.waitFor() } catch (t: Throwable) {}
+                appendLine(log, "=== service engine exited ===")
+            } finally {
+                starting = false
+            }
+        } catch (t: Throwable) {
+            starting = false
+        }
+    }
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    fun createChannel() {
+        try {
+            val nm = getSystemService(NOTIFICATION_SERVICE) as? NotificationManager ?: return
+            if (nm.getNotificationChannel(CHANNEL_ID) == null) {
+                val ch = NotificationChannel(CHANNEL_ID, "DSH Mobile 引擎", NotificationManager.IMPORTANCE_LOW)
+                ch.setShowBadge(false)
+                nm.createNotificationChannel(ch)
+            }
+        } catch (t: Throwable) {
+        }
+    }
+
+    companion object {
+        const val NOTIF_ID = 1001
+        const val CHANNEL_ID = "dsh_mobile_engine"
+        const val PORT = 38471
+        @Volatile
+        var starting = false
+
+        @JvmStatic
+        fun portOpen(port: Int): Boolean {
+            val s = Socket()
+            return try {
+                s.connect(InetSocketAddress("127.0.0.1", port), 500)
+                true
+            } catch (t: Throwable) {
+                false
+            } finally {
+                try { s.close() } catch (t: Throwable) {}
+            }
+        }
+
+        @JvmStatic
+        fun lanIp(): String? {
+            try {
+                val ifs = java.net.NetworkInterface.getNetworkInterfaces()
+                while (ifs != null && ifs.hasMoreElements()) {
+                    val ni = ifs.nextElement() ?: continue
+                    if (!ni.isUp || ni.isLoopback) continue
+                    val asx = ni.inetAddresses
+                    while (asx.hasMoreElements()) {
+                        val a = asx.nextElement()
+                        if (a is java.net.Inet4Address && a.isSiteLocalAddress && !a.isLoopbackAddress) return a.hostAddress
+                    }
+                }
+            } catch (t: Throwable) {
+            }
+            return null
+        }
+
+        @JvmStatic
+        fun readText(f: File?): String? {
+            try {
+                if (f == null || !f.exists()) return null
+                val b = ByteArray(f.length().toInt())
+                val inp = FileInputStream(f)
+                var off = 0
+                var n: Int
+                while (off < b.size) {
+                    n = inp.read(b, off, b.size - off)
+                    if (n <= 0) break
+                    off += n
+                }
+                inp.close()
+                return String(b, 0, off, StandardCharsets.UTF_8)
+            } catch (t: Throwable) {
+                return null
+            }
+        }
+
+        @JvmStatic
+        fun writeText(f: File, s: String) {
+            try {
+                f.parentFile?.mkdirs()
+                val fos = FileOutputStream(f)
+                fos.write(s.toByteArray(StandardCharsets.UTF_8))
+                fos.close()
+            } catch (t: Throwable) {
+            }
+        }
+
+        @JvmStatic
+        fun appendLine(f: File, line: String) {
+            try {
+                f.parentFile?.mkdirs()
+                val fos = FileOutputStream(f, true)
+                fos.write((line + "\n").toByteArray(StandardCharsets.UTF_8))
+                fos.close()
+            } catch (t: Throwable) {
+            }
+        }
+    }
+}
