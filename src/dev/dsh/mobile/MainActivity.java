@@ -619,6 +619,18 @@ public class MainActivity extends Activity {
             + "}catch(e){}})()";
         v.evaluateJavascript(js, null);
     }
+    /** Run an input command on the virtual display: prefer Shizuku when granted, fall back to the embedded wireless ADB. */
+    void runInput(String cmd) {
+        try {
+            if (deviceBridge == null) return;
+            boolean usedShizuku = false;
+            try { usedShizuku = deviceBridge.shizukuGranted(); } catch (Throwable t) {}
+            if (usedShizuku) deviceBridge.execViaShizuku(new String[]{"/system/bin/sh", "-c", cmd}, 8000);
+            else deviceBridge.runEmbeddedAdb(cmd, 8000);
+            dlog("runInput " + (usedShizuku ? "shizuku " : "embedded ") + cmd);
+        } catch (Throwable t) { dlog("runInput err " + t); }
+    }
+
     /** Open a right-panel tool: JS only navigates to the start list, then a real input tap hits the official entry. */
     void tapTool(final String kind) {
         String key = "files".equals(kind) ? "浏览会话工作区的文件" : ("term".equals(kind) ? "在会话工作区运行命令" : "更多工具");
@@ -658,7 +670,8 @@ public class MainActivity extends Activity {
                                     }
                                 }
                             } catch (Throwable t3) {}
-                            if (deviceBridge != null) deviceBridge.runEmbeddedAdb("input -d " + disp + " tap " + tx + " " + ty, 8000);
+                            try { Thread.sleep(800); } catch (InterruptedException ie) {}
+                            runInput("input -d " + disp + " tap " + tx + " " + ty);
                             dlog("tapTool " + kind + " tapped " + tx + "," + ty);
                             return;
                         }
@@ -871,12 +884,12 @@ public class MainActivity extends Activity {
                 boolean sidebarOpen = false;
                 try { sidebarOpen = DshAccessibilityService.hasText("收起侧边栏"); } catch (Throwable t) {}
                 if (!sidebarOpen) {
-                    deviceBridge.runEmbeddedAdb(tap + (int) (W * 0.068) + " " + (int) (H * 0.030), 8000);
+                    runInput(tap + (int) (W * 0.068) + " " + (int) (H * 0.030));
                     Thread.sleep(700);
                 }
-                deviceBridge.runEmbeddedAdb(tap + (int) (W * 0.372) + " " + (int) (H * 0.102), 8000);
+                runInput(tap + (int) (W * 0.372) + " " + (int) (H * 0.102));
                 Thread.sleep(900);
-                try { if (DshAccessibilityService.hasText("收起侧边栏")) deviceBridge.runEmbeddedAdb(tap + (int) (W * 0.685) + " " + (int) (H * 0.043), 8000); } catch (Throwable t) {}
+                try { if (DshAccessibilityService.hasText("收起侧边栏")) runInput(tap + (int) (W * 0.685) + " " + (int) (H * 0.043)); } catch (Throwable t) {}
                 dlog("tapHomeLegacy done");
             } catch (Throwable t) { dlog("tapHomeLegacy err " + t); }
         } }).start();
