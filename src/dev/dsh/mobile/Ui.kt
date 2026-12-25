@@ -85,18 +85,25 @@ object Ui {
         return bar
     }
 
-    /** Full page: header + scrollable body with consistent paddings. Returns (column, body). */
+    /** Full page: header + scrollable body with consistent paddings. Landscape/tablet: content is max 720dp wide and centered. Returns (root column, body). */
     fun page(a: Activity, title: String, onBack: () -> Unit): Pair<LinearLayout, LinearLayout> {
         val col = LinearLayout(a)
         col.orientation = LinearLayout.VERTICAL
         col.setBackgroundColor(BG)
-        col.addView(header(a, title, onBack))
+        col.gravity = Gravity.CENTER_HORIZONTAL
+        val inner = LinearLayout(a)
+        inner.orientation = LinearLayout.VERTICAL
+        val dm = a.resources.displayMetrics
+        val maxW = dp(a, 720)
+        val w = if (dm.widthPixels > maxW) maxW else ViewGroup.LayoutParams.MATCH_PARENT
+        col.addView(inner, LinearLayout.LayoutParams(w, ViewGroup.LayoutParams.MATCH_PARENT))
+        inner.addView(header(a, title, onBack))
         val sv = ScrollView(a)
         val body = LinearLayout(a)
         body.orientation = LinearLayout.VERTICAL
         body.setPadding(dp(a, 18), dp(a, 4), dp(a, 18), dp(a, 28))
         sv.addView(body)
-        col.addView(sv, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
+        inner.addView(sv, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
         return col to body
     }
 
