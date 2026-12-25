@@ -1,0 +1,64 @@
+# DSH Mobile
+
+在 Android 手机上独立运行的 DeepSeek Harness（DSH）客户端：内嵌官方 `dsh web` 引擎，用 WebView 显示官方界面，并加上手机端原生增强（设置、会话模式、启动壳、引擎保活、内嵌 ADB / Shizuku / Termux 桥等）。
+
+> 本仓库只包含源码与构建脚本；不包含引擎二进制（`assets/engine.zip`、`assets/dshhome.zip`）、Node 运行时、登录凭据或任何本机数据。
+
+## 结构
+
+```
+app/
+  AndroidManifest.xml
+  build-app.sh              # Termux 内构建脚本（aapt2 / kotlinc / javac / d8 / apksigner）
+  src/dev/dsh/mobile/       # Kotlin + Java 源码
+    MainActivity.java       # 主界面：WebView、引擎启动、JS 注入、返回键、模式选择器
+    SettingsActivity.kt     # 原生设置主页（Kotlin，统一 Ui 设计系统）
+    SettingPageActivity.java# 各设置子页（官方设置/能力/扩展/会话模式/提示词/权限/关于…）
+    Ui.kt                   # 统一设计系统（颜色/间距/组件工厂）
+    EngineService.java      # 前台服务 + 后台预热引擎（开机/重建自动拉起）
+    BootReceiver.java       # 开机 / 应用更新后启动引擎服务
+    DeviceBridge.java       # 本地设备桥 HTTP 服务（shell / termux / a11y / 内嵌 ADB）
+    DshAccessibilityService.java
+    VirtualScreenRunner.java
+  res/                      # 图标、无障碍配置等
+  libs-java/                # Shizuku API jar
+build/
+  build-official-engine.mjs # 从官方 dsh 包构建 Android 引擎 zip
+  build-web-engine.mjs
+  prepare-dshhome.mjs       # 生成 dsh-home 模板 zip（不含凭据）
+  zipdir.mjs / wslog.cjs
+  mcp/device-bridge/        # 手机设备桥 MCP 服务器（Node）
+  selfdev/                  # 自更新脚本（检查官方更新 / 重建引擎）
+```
+
+## 构建
+
+构建在手机上的 Termux 里完成（无需电脑）：
+
+1. 安装依赖：Termux 内 `openjdk-21`、`kotlin`、`d8`（android-tools）、`aapt2`、`apksigner`、`zig`?（按本机实际）；把 Android SDK 的 `android.jar` 放到 Termux home（`~/android.jar`）。
+2. 把 `app/` 复制到 Termux，放好 `assets/engine.zip`（官方 dsh 引擎，可由 `build-official-engine.mjs` 生成）和 `assets/dshhome.zip`（dsh-home 模板）以及 `libs/`（arm64-v8a 原生库，见下）。
+3. 运行 `bash build-app.sh <项目目录>` → 产物 `build/app-signed.apk`。
+
+`build-app.sh` 流程：`aapt2 compile/link` → `kotlinc`（.kt 存在时，含 Java 源码作为符号）→ `javac` → `d8`（含 kotlin-stdlib.jar）→ 打包 assets/libs → `apksigner` 签名。
+
+## 原生库（libs/arm64-v8a）
+
+- `libnodejs.so`：Termux 标准 Node 24（bionic），用于运行 `dsh web` 引擎（从 Termux 仓库的 `nodejs-lts` 包提取）。
+- 其依赖库按 soname 放在同目录：`libcares.so`、`libcrypto.so.4`、`libssl.so.4`、`libicu*.so.79*`、`libsqlite3.so*`、`libz.so.1*`、`libc++_shared.so`、`librg.so`（ripgrep）等；`LD_LIBRARY_PATH` 指向 nativeLibraryDir。
+- 说明：这部分二进制不随源码提供，需要自行从 Termux 包/官方发布中获取。
+
+## 主要功能
+
+- 引擎：本地 `dsh web`（端口 38471），Termux Node 24，dsh-home 位于 App 私有目录；`EngineService` 前台保活 + 开机/重建自动预热（BootReceiver）；Node 编译缓存加速冷启动。
+- 启动壳：原生画面仿官方欢迎页（探索未至之境 / 输入卡片），引擎就绪后淡入官方 Web UI。
+- 右上 3 个工具按钮（工作区文件 / 新建终端 / 更多工具）注入官方顶栏 DOM（仅在欢迎/对话页），点击走 `DSHMobile.tapRightTool` → 真实 input tap。
+- 会话模式（设置 → 会话模式）：内置 4 个 + 自定义模式（如 考公答题 / 命理分析 / HiFi 选耳机），选择后把模式提示词写入系统提示词 personaPrefix 并重启引擎；点首页「标准模式」弹出可滑动选择列表。
+- 设置：统一使用 `Ui.kt` 设计系统（白底、行分隔、线性图标、16sp 标题、12sp 说明）；官方设置（账号/模型/用量/插件）合并到一页。
+- 系统提示词可编辑（写 cordis.patch.yml 的 personaPrefix 并自动备份）；配置导出/导入；会话模式、思考显示（展开思考 / 中文思考）。
+- 设备能力：内嵌无线 ADB（基于 adb 配对密钥，经 adb-cli.mjs）、Shizuku 回退、无障碍服务、Termux run-as、虚拟屏（VirtualScreenRunner）、局域网访问开关。
+
+## 备注
+
+- 包名 `dev.dsh.mobile`。
+- 引擎与 dsh-home 模板需自行准备；官方 dsh 版本兼容 0.3.0 系列。
+- 本仓库用于分享客户端实现，不含任何账号、令牌或用户数据。
