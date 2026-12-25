@@ -1,0 +1,16 @@
+# build outputs
+build/
+*.apk
+*.idsig
+*.dex
+*.class
+# engine / runtime binaries (not in repo)
+assets/
+libs/
+*.so
+*.zip
+# local data / secrets
+*.credentials*
+*.token
+*.bak*
+.bak*
