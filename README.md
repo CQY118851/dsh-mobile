@@ -62,3 +62,13 @@ build/
 - 包名 `dev.dsh.mobile`。
 - 引擎与 dsh-home 模板需自行准备；官方 dsh 版本兼容 0.3.0 系列。
 - 本仓库用于分享客户端实现，不含任何账号、令牌或用户数据。
+
+## 更新记录（2026-12-25 晚）
+
+- Kotlin 重写：`Ui.kt` 设计系统、`SettingsActivity.kt`、`SettingPageActivity.kt`、`EngineService.kt`、`BootReceiver.kt`、`DshAccessibilityService.kt`（剩余 Java：MainActivity / DeviceBridge / VirtualScreenRunner）。
+- 启动优化：EngineService 系统重建（sticky）时自动预热引擎；Node 编译缓存；启动壳仿官方欢迎页并等到官方 UI 真正渲染完成才切换；端口探测超时缩短。
+- 横屏/平板：原生页面内容最大 720dp 居中；宽度 ≥768dp 时自动打开官方左侧栏；外部链接改为 App 内置网页（顶部返回/标题/关闭）；3 个工具按钮在宽屏使用 DOM 实测坐标。
+- 会话模式：内置 4 个 + 自定义（保存在 files/session-modes.json，可从旧 DSH-Android 迁入）；选择后把提示词写入系统提示词 personaPrefix（<!--DSH_MODE--> 块）并重启引擎生效（dsh 只在启动时读取该配置）；重复选择当前模式不再重启。
+- 登录：登录页改用电脑版网页登录页（sign_in?variant=harness，自带微信二维码）；登录弹窗提供「微信扫码」（截屏相册扫码）、「拉起微信登录」（weixin://dl/businessWebview）与「关闭」。
+- 官方设置面板/插件页等弹层支持系统返回键逐级关闭；扩展页的 DSH 插件商店改为内置网页打开。
+- 原生设置页与子页统一 `Ui.kt` 风格；官方设置（账号/模型/用量/插件）合并到一页。
