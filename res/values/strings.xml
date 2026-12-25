@@ -1,0 +1,4 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="a11y_desc">DSH Mobile 屏幕助手：允许 AI 读取当前屏幕控件并在需要时点按、输入、滑动、返回（用于操控手机）。</string>
+</resources>
