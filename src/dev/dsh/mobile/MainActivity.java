@@ -89,6 +89,8 @@ public class MainActivity extends Activity {
     Uri currentCameraUri;
     DeviceBridge deviceBridge;
     Dialog loginDialog;
+    Dialog webDialog;
+    WebView webDialogView;
     WebView loginWeb;
     String loginPageUrl;
     String loginQrUrl;
@@ -152,11 +154,12 @@ public class MainActivity extends Activity {
                 applyAiButtons();
                 injectSettingsIntercept(view);
                 injectRightTools(view);
+                injectAutoSidebar(view);
                 applyThinkExpand(view);
                 String h = url == null ? "" : url;
                 String lip = lanIp();
                 boolean enginePage = h.contains("127.0.0.1:" + PORT) || h.contains("localhost:" + PORT) || (lip != null && h.contains(lip + ":" + PORT));
-                if (enginePage) { hideStartShell(); if (pendingHomeCheck) { pendingHomeCheck = false; ensureHomePage(view); } }
+                if (enginePage) { waitWebReadyAndHideShell(view, 0); if (pendingHomeCheck) { pendingHomeCheck = false; ensureHomePage(view); } }
             }
             @Override
             public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
@@ -167,7 +170,8 @@ public class MainActivity extends Activity {
                     if ("127.0.0.1".equals(host) || "localhost".equals(host)) return false;
                     String lip = lanIp();
                     if (lip != null && lip.equals(host)) return false;
-                    try { startActivity(new Intent(Intent.ACTION_VIEW, u)); return true; } catch (Throwable t) { return false; }
+                    showWebPage(u.toString());
+                    return true;
                 }
                 try { startActivity(new Intent(Intent.ACTION_VIEW, u)); return true; } catch (Throwable t) { return false; }
             }
@@ -180,21 +184,29 @@ public class MainActivity extends Activity {
             }
             @Override
             public boolean onCreateWindow(WebView view, boolean isDialog, boolean isUserGesture, Message resultMsg) {
-                dlog("onCreateWindow called resultMsg=" + resultMsg);
                 try {
-                    WebView popup = createLoginWebView();
+                    WebView inner = new WebView(MainActivity.this);
+                    inner.getSettings().setJavaScriptEnabled(true);
+                    inner.setWebViewClient(new WebViewClient() {
+                        @Override public boolean shouldOverrideUrlLoading(WebView v, WebResourceRequest req) {
+                            Uri u = req.getUrl();
+                            String sc = u.getScheme();
+                            if ("http".equals(sc) || "https".equals(sc)) {
+                                showWebPage(u.toString());
+                                return true;
+                            }
+                            try { startActivity(new Intent(Intent.ACTION_VIEW, u)); } catch (Throwable t) {}
+                            return true;
+                        }
+                    });
                     if (resultMsg != null && resultMsg.obj instanceof WebView.WebViewTransport) {
                         WebView.WebViewTransport transport = (WebView.WebViewTransport) resultMsg.obj;
-                        transport.setWebView(popup);
+                        transport.setWebView(inner);
                         resultMsg.sendToTarget();
+                        return true;
                     }
-                    dlog("onCreateWindow done");
-                    return true;
-                } catch (Throwable t) {
-                    dlog("onCreateWindow failed: " + t);
-                    Log.e(TAG, "onCreateWindow failed", t);
-                    return false;
-                }
+                } catch (Throwable t) { dlog("onCreateWindow failed: " + t); }
+                return false;
             }
             @Override
             public void onCloseWindow(WebView window) {
@@ -482,9 +494,28 @@ public class MainActivity extends Activity {
             btnRow.addView(send, new LinearLayout.LayoutParams(ssz, ssz));
             inWrap.addView(inBar);
             col.addView(inWrap);
-            rootV.addView(col, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+            int sw0 = getResources().getDisplayMetrics().widthPixels;
+            int mw0 = (int) (720 * d);
+            FrameLayout.LayoutParams clp0 = new FrameLayout.LayoutParams(sw0 > mw0 ? mw0 : ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT);
+            clp0.gravity = android.view.Gravity.CENTER_HORIZONTAL;
+            rootV.addView(col, clp0);
             return rootV;
         } catch (Throwable t) { return null; }
+    }
+
+    /** Keep the start shell until the official UI is actually rendered (not its "Loading plugins..." page). */
+    void waitWebReadyAndHideShell(final WebView v, final int tries) {
+        if (v == null || tries > 24) { hideStartShell(); return; }
+        try {
+            v.evaluateJavascript("(function(){try{var ok=false;if(document.querySelector('textarea,[contenteditable=\"true\"]'))ok=true;var t=(document.body.innerText||'');if(t.indexOf('探索未至之境')>=0||t.indexOf('新建会话')>=0)ok=true;if(t.indexOf('Loading plugins')>=0)ok=false;return ok?'1':'0';}catch(e){return '0';}})()", new ValueCallback<String>() {
+                @Override public void onReceiveValue(String val) {
+                    if (val != null && val.contains("1")) { hideStartShell(); }
+                    else {
+                        new Handler(Looper.getMainLooper()).postDelayed(new Runnable() { @Override public void run() { waitWebReadyAndHideShell(v, tries + 1); } }, 500);
+                    }
+                }
+            });
+        } catch (Throwable t) { hideStartShell(); }
     }
 
     /** On app start, if the restored view is not the chat/welcome page, go back to a new-session page. */
@@ -542,6 +573,24 @@ public class MainActivity extends Activity {
         v.evaluateJavascript(js, null);
     }
 
+    /** On wide screens (landscape / tablet) open the official left sidebar automatically, like the desktop UI. */
+    void injectAutoSidebar(WebView v) {
+        if (v == null) return;
+        String js = "(function(){try{"
+            + "if(window.__dshAutoSb)return;window.__dshAutoSb=true;"
+            + "function sim(el){try{var o={bubbles:true,cancelable:true,view:window,button:0,buttons:1};try{el.dispatchEvent(new PointerEvent('pointerdown',o));}catch(_){}try{el.dispatchEvent(new MouseEvent('mousedown',o));}catch(_){}try{el.dispatchEvent(new PointerEvent('pointerup',o));}catch(_){}try{el.dispatchEvent(new MouseEvent('mouseup',o));}catch(_){}try{el.dispatchEvent(new MouseEvent('click',o));}catch(_){}return true;}catch(_){return false;}}"
+            + "function vis(e){try{return e&&e.getClientRects().length>0;}catch(_){return false;}}"
+            + "function run(){try{"
+            + "if(window.innerWidth<768)return;"
+            + "var cb=document.querySelector('button[aria-label=\"收起侧边栏\"]');if(vis(cb))return;"
+            + "var ob=document.querySelector('button[aria-label=\"打开侧边栏\"]');if(vis(ob)){sim(ob);console.log('dsh5:auto sidebar');}"
+            + "}catch(_){}}"
+            + "var tries=0;var t=setInterval(function(){tries++;run();if(tries>=16)clearInterval(t);},500);"
+            + "window.addEventListener('resize',function(){if(window.innerWidth>=768){var k=0;var iv=setInterval(function(){k++;run();if(k>=8)clearInterval(iv);},500);}});"
+            + "}catch(e){}})()";
+        v.evaluateJavascript(js, null);
+    }
+
     /** Inject 3 compact buttons (files / terminal / more tools) into the official top bar, visible only on welcome/chat pages. */
     void injectRightTools(WebView v) {
         if (v == null) return;
@@ -580,9 +629,9 @@ public class MainActivity extends Activity {
         if (tries > 12 || web == null) return;
         String js = "(function(){try{var key=\"" + key + "\";"
             + "function vis(e){try{return e.getClientRects().length>0;}catch(_){return false;}}"
-            + "function find(t){var els=document.querySelectorAll('button,[role=button],a,[tabindex]');for(var i=0;i<els.length;i++){var e=els[i];if(!vis(e))continue;var s=((e.innerText||e.textContent||'')+' '+(e.getAttribute('aria-label')||'')).trim();if(s.indexOf(t)>=0)return e;}return null;}"
+            + "function find(t){var els=document.querySelectorAll('button,[role=button],a,[tabindex]');for(var i=0;i<els.length;i++){var e=els[i];if(!vis(e))continue;if(e.getAttribute&&e.getAttribute('data-dsh-rt'))continue;var s=((e.innerText||e.textContent||'')+' '+(e.getAttribute('aria-label')||'')).trim();if(s.indexOf(t)>=0)return e;}return null;}"
             + "function sim(el){try{var o={bubbles:true,cancelable:true,view:window,button:0,buttons:1};try{el.dispatchEvent(new PointerEvent('pointerdown',o));}catch(_){}try{el.dispatchEvent(new MouseEvent('mousedown',o));}catch(_){}try{el.dispatchEvent(new PointerEvent('pointerup',o));}catch(_){}try{el.dispatchEvent(new MouseEvent('mouseup',o));}catch(_){}try{el.dispatchEvent(new MouseEvent('click',o));}catch(_){}return true;}catch(_){return false;}}"
-            + "if(find(key))return 'list';"
+            + "var el=find(key);if(el){try{var r=el.getBoundingClientRect();var dpr=window.devicePixelRatio||1;if(window.innerWidth>=768&&r.width>8&&r.height>8)return 'list:'+Math.round((r.left+r.width/2)*dpr)+','+Math.round((r.top+r.height/2)*dpr);}catch(_){}return 'list';}"
             + "var ct=find('关闭');if(ct){sim(ct);return 'tab';}"
             + "var ob=document.querySelector('button[aria-label=\"打开右侧边栏\"]');if(ob&&vis(ob)){sim(ob);return 'open';}"
             + "return 'wait';}catch(e){return 'err';}})()";
@@ -595,9 +644,22 @@ public class MainActivity extends Activity {
                             int disp = myDisplayId;
                             int W = getResources().getDisplayMetrics().widthPixels;
                             int H = getResources().getDisplayMetrics().heightPixels;
-                            int y = "files".equals(kind) ? (int) (H * 0.429) : ("term".equals(kind) ? (int) (H * 0.526) : (int) (H * 0.617));
-                            if (deviceBridge != null) deviceBridge.runEmbeddedAdb("input -d " + disp + " tap " + (W / 2) + " " + y, 8000);
-                            dlog("tapTool " + kind + " tapped " + (W / 2) + "," + y);
+                            int tx = W / 2;
+                            int ty = "files".equals(kind) ? (int) (H * 0.429) : ("term".equals(kind) ? (int) (H * 0.526) : (int) (H * 0.617));
+                            try {
+                                int li = st.indexOf("list:");
+                                if (li >= 0) {
+                                    String xy = st.substring(li + 5);
+                                    int comma = xy.indexOf(',');
+                                    if (comma > 0) {
+                                        int px = Integer.parseInt(xy.substring(0, comma).replaceAll("[^0-9]", ""));
+                                        int py = Integer.parseInt(xy.substring(comma + 1).replaceAll("[^0-9].*$", "").replaceAll("[^0-9]", ""));
+                                        if (px > 0 && py > 0) { tx = px; ty = py; }
+                                    }
+                                }
+                            } catch (Throwable t3) {}
+                            if (deviceBridge != null) deviceBridge.runEmbeddedAdb("input -d " + disp + " tap " + tx + " " + ty, 8000);
+                            dlog("tapTool " + kind + " tapped " + tx + "," + ty);
                             return;
                         }
                         Thread.sleep(st.indexOf("tab") >= 0 ? 800 : (st.indexOf("open") >= 0 ? 900 : 450));
@@ -666,6 +728,13 @@ public class MainActivity extends Activity {
     void handleBack() {
         try {
             if (loginDialog != null && loginDialog.isShowing()) { loginDialog.dismiss(); return; }
+        } catch (Throwable t) {}
+        try {
+            if (webDialog != null && webDialog.isShowing()) {
+                if (webDialogView != null && webDialogView.canGoBack()) { webDialogView.goBack(); return; }
+                webDialog.dismiss();
+                return;
+            }
         } catch (Throwable t) {}
         try {
             if (web != null) {
@@ -738,7 +807,18 @@ public class MainActivity extends Activity {
                             } catch (Throwable t) {}
                         }
                         boolean closed = s.indexOf("1") >= 0;
-                        if (!closed) proceedBack();
+                        if (!closed) {
+                            boolean did = false;
+                            try {
+                                if (DshAccessibilityService.isRunning()) {
+                                    String r = DshAccessibilityService.tapText("关闭");
+                                    did = r != null && r.contains("\"ok\":true");
+                                    dlog("handleBack a11y close " + r);
+                                }
+                            } catch (Throwable t) {}
+                            if (did) return;
+                            proceedBack();
+                        }
                     }
                 });
                 return;
@@ -759,12 +839,32 @@ public class MainActivity extends Activity {
         } catch (Throwable t) { ifHome.run(); }
     }
     /** Navigate back to the welcome/new-session page with real input taps (open sidebar -> new session -> collapse sidebar). */
+    /** Go back to a new-session home page: DOM clicks first (works in any orientation), legacy proportional taps as fallback. */
     void tapHome() {
+        try {
+            if (web == null) return;
+            String js = "(function(){try{"
+                + "function vis(e){try{return e.getClientRects().length>0;}catch(_){return false;}}"
+                + "function sim(el){try{var o={bubbles:true,cancelable:true,view:window,button:0,buttons:1};try{el.dispatchEvent(new PointerEvent('pointerdown',o));}catch(_){}try{el.dispatchEvent(new MouseEvent('mousedown',o));}catch(_){}try{el.dispatchEvent(new PointerEvent('pointerup',o));}catch(_){}try{el.dispatchEvent(new MouseEvent('mouseup',o));}catch(_){}try{el.dispatchEvent(new MouseEvent('click',o));}catch(_){}return true;}catch(_){return false;}}"
+                + "function find(labels){var els=document.querySelectorAll('button,[role=button],a,[tabindex]');for(var i=0;i<els.length;i++){var e=els[i];if(!vis(e))continue;var s=((e.innerText||e.textContent||'')+' '+(e.getAttribute('aria-label')||'')).trim();for(var k=0;k<labels.length;k++){if(s.indexOf(labels[k])>=0)return e;}}return null;}"
+                + "var sb=find(['收起侧边栏','关闭侧边栏']);if(!sb){var ob=find(['打开侧边栏']);if(ob)sim(ob);}"
+                + "setTimeout(function(){var nb=find(['新建会话']);if(nb)sim(nb);},900);"
+                + "setTimeout(function(){var cb=find(['收起侧边栏','关闭侧边栏']);if(cb)sim(cb);},2000);"
+                + "return '1';}catch(e){return '0';}})()";
+            runOnUiThread(new Runnable() { @Override public void run() { try { web.evaluateJavascript(js, null); dlog("tapHome js"); } catch (Throwable t) {} } });
+        } catch (Throwable t) { dlog("tapHome js err " + t); }
+        new Handler(Looper.getMainLooper()).postDelayed(new Runnable() {
+            @Override public void run() {
+                try { evalHomePage(new Runnable() { @Override public void run() { } }, new Runnable() { @Override public void run() { tapHomeLegacy(); } }); } catch (Throwable t) {}
+            }
+        }, 2800);
+    }
+
+    void tapHomeLegacy() {
         new Thread(new Runnable() { @Override public void run() {
             try {
                 if (deviceBridge == null) return;
-                int disp = 0;
-                disp = myDisplayId;
+                int disp = myDisplayId;
                 int W = getResources().getDisplayMetrics().widthPixels;
                 int H = getResources().getDisplayMetrics().heightPixels;
                 String tap = "input -d " + disp + " tap ";
@@ -777,8 +877,8 @@ public class MainActivity extends Activity {
                 deviceBridge.runEmbeddedAdb(tap + (int) (W * 0.372) + " " + (int) (H * 0.102), 8000);
                 Thread.sleep(900);
                 try { if (DshAccessibilityService.hasText("收起侧边栏")) deviceBridge.runEmbeddedAdb(tap + (int) (W * 0.685) + " " + (int) (H * 0.043), 8000); } catch (Throwable t) {}
-                dlog("tapHome done");
-            } catch (Throwable t) { dlog("tapHome err " + t); }
+                dlog("tapHomeLegacy done");
+            } catch (Throwable t) { dlog("tapHomeLegacy err " + t); }
         } }).start();
     }
 
@@ -924,7 +1024,7 @@ public class MainActivity extends Activity {
         LinearLayout layout = new LinearLayout(this);
         layout.setOrientation(LinearLayout.VERTICAL);
         TextView hint = new TextView(this);
-        hint.setText("DeepSeek 登录：点「微信扫码」会自动切到「切换其他账号登录」再点微信登录并截屏存相册，再打开微信→扫一扫→右上角相册选图；也可直接在页面里点「登录」用当前账号授权");
+        hint.setText("DeepSeek 登录（电脑版登录页，自带微信二维码）：「微信扫码」＝截屏存相册并打开微信扫一扫（右上角相册选图扫码）；「拉起微信登录」＝尝试在微信中直接打开授权页；也可直接在页面里登录或扫码");
         hint.setTextColor(Color.LTGRAY);
         hint.setBackgroundColor(0xFF101418);
         hint.setTextSize(11);
@@ -977,7 +1077,9 @@ public class MainActivity extends Activity {
             try {
                 if (url.startsWith("http") && (url.contains("platform.deepseek.com") || url.contains("harness.deepseek.com"))) {
                     showLoginPage(url);
-                } else if (url.startsWith("http") || url.startsWith("weixin://") || url.startsWith("wechat://")) {
+                } else if (url.startsWith("http")) {
+                    showWebPage(url);
+                } else if (url.startsWith("weixin://") || url.startsWith("wechat://")) {
                     Intent i = new Intent(Intent.ACTION_VIEW, Uri.parse(url));
                     i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
                     startActivity(i);
@@ -1514,17 +1616,139 @@ public class MainActivity extends Activity {
         restartEngine();
     }
 
+    /** Show an http(s) web page inside the app (instead of leaving for the browser). */
+    void showWebPage(final String url) {
+        if (url == null || !url.startsWith("http")) return;
+        runOnUiThread(new Runnable() {
+            @Override public void run() {
+                try {
+                    if (webDialog == null || webDialogView == null) {
+                        final WebView wv = new WebView(MainActivity.this);
+                        WebSettings wsx = wv.getSettings();
+                        wsx.setJavaScriptEnabled(true);
+                        wsx.setDomStorageEnabled(true);
+                        wsx.setDatabaseEnabled(true);
+                        wsx.setSupportMultipleWindows(false);
+                        wsx.setJavaScriptCanOpenWindowsAutomatically(true);
+                        wv.setBackgroundColor(Color.WHITE);
+                        wv.setWebViewClient(new WebViewClient() {
+                            @Override public boolean shouldOverrideUrlLoading(WebView v, WebResourceRequest req) {
+                                Uri u = req.getUrl();
+                                String sc = u.getScheme();
+                                if ("http".equals(sc) || "https".equals(sc)) return false;
+                                try { startActivity(new Intent(Intent.ACTION_VIEW, u)); } catch (Throwable t) {}
+                                return true;
+                            }
+                            @Override public boolean shouldOverrideUrlLoading(WebView v, String u0) {
+                                if (u0 != null && (u0.startsWith("http://") || u0.startsWith("https://"))) return false;
+                                try { startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(u0))); } catch (Throwable t) {}
+                                return true;
+                            }
+                        });
+                                                LinearLayout lay = new LinearLayout(MainActivity.this);
+                        lay.setOrientation(LinearLayout.VERTICAL);
+                        lay.setBackgroundColor(Color.WHITE);
+                        LinearLayout bar = new LinearLayout(MainActivity.this);
+                        bar.setOrientation(LinearLayout.HORIZONTAL);
+                        bar.setGravity(android.view.Gravity.CENTER_VERTICAL);
+                        bar.setBackgroundColor(0xFFF7F8FA);
+                        bar.setPadding(24, 18, 24, 18);
+                        TextView backTv = new TextView(MainActivity.this);
+                        backTv.setText("‹ 返回");
+                        backTv.setTextSize(15);
+                        backTv.setTextColor(0xFF1F2328);
+                        backTv.setPadding(0, 8, 28, 8);
+                        backTv.setOnClickListener(new View.OnClickListener() { @Override public void onClick(View v) {
+                            try { if (webDialogView != null && webDialogView.canGoBack()) webDialogView.goBack(); else if (webDialog != null) webDialog.dismiss(); } catch (Throwable t) {}
+                        } });
+                        bar.addView(backTv);
+                        TextView titleTv = new TextView(MainActivity.this);
+                        titleTv.setText("网页");
+                        titleTv.setTextSize(15);
+                        titleTv.setTextColor(0xFF1F2328);
+                        titleTv.setSingleLine(true);
+                        titleTv.setEllipsize(android.text.TextUtils.TruncateAt.END);
+                        bar.addView(titleTv, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+                        TextView closeTv = new TextView(MainActivity.this);
+                        closeTv.setText("✕");
+                        closeTv.setTextSize(17);
+                        closeTv.setTextColor(0xFF1F2328);
+                        closeTv.setPadding(28, 8, 0, 8);
+                        closeTv.setOnClickListener(new View.OnClickListener() { @Override public void onClick(View v) { try { if (webDialog != null) webDialog.dismiss(); } catch (Throwable t) {} } });
+                        bar.addView(closeTv);
+                        lay.addView(bar);
+                        lay.addView(wv, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1));
+                        webDialog = new Dialog(MainActivity.this, android.R.style.Theme_Black_NoTitleBar_Fullscreen);
+                        webDialog.setContentView(lay);
+                        final TextView ftv = titleTv;
+                        wv.setWebChromeClient(new WebChromeClient() {
+                            @Override public boolean onCreateWindow(WebView view, boolean isDialog, boolean isUserGesture, Message resultMsg) {
+                                try {
+                                    if (resultMsg != null && resultMsg.obj instanceof WebView.WebViewTransport) {
+                                        WebView inner = new WebView(MainActivity.this);
+                                        inner.getSettings().setJavaScriptEnabled(true);
+                                        inner.setWebViewClient(new WebViewClient() {
+                                            @Override public boolean shouldOverrideUrlLoading(WebView v, WebResourceRequest req) {
+                                                Uri u = req.getUrl();
+                                                String sc = u.getScheme();
+                                                if ("http".equals(sc) || "https".equals(sc)) { if (webDialogView != null) webDialogView.loadUrl(u.toString()); return true; }
+                                                try { startActivity(new Intent(Intent.ACTION_VIEW, u)); } catch (Throwable t) {}
+                                                return true;
+                                            }
+                                        });
+                                        WebView.WebViewTransport tr = (WebView.WebViewTransport) resultMsg.obj;
+                                        tr.setWebView(inner);
+                                        resultMsg.sendToTarget();
+                                        return true;
+                                    }
+                                } catch (Throwable t) {}
+                                return false;
+                            }
+                            @Override public void onReceivedTitle(WebView view, String title) {
+                                try { if (title != null && title.length() > 0) ftv.setText(title); } catch (Throwable t) {}
+                            }
+                        });
+                        webDialog.setOnDismissListener(new DialogInterface.OnDismissListener() {
+                            @Override public void onDismiss(DialogInterface d) { webDialog = null; webDialogView = null; }
+                        });
+                        webDialogView = wv;
+                    }
+                    webDialogView.loadUrl(url);
+                    webDialog.show();
+                } catch (Throwable t) { dlog("showWebPage failed: " + t); }
+            }
+        });
+    }
+
+    /** The web client opens platform.deepseek.com/dsh/authorize?... (client authorize page); the web login page
+     *  (sign_in?variant=harness&authorize_id=...) shows the WeChat QR code right away, so prefer it. */
+    String normalizeLoginUrl(String url) {
+        try {
+            if (url != null && url.contains("platform.deepseek.com/dsh/authorize")) {
+                Uri qu = Uri.parse(url);
+                String aid = qu.getQueryParameter("authorize_id");
+                String theme = qu.getQueryParameter("theme");
+                if (theme == null || theme.isEmpty()) theme = "light";
+                if (aid != null && !aid.isEmpty()) {
+                    return "https://platform.deepseek.com/sign_in?variant=harness&theme=" + theme + "&authorize_id=" + Uri.encode(aid);
+                }
+            }
+        } catch (Throwable t) {}
+        return url;
+    }
+
     void showLoginPage(final String url) {
+        final String u = normalizeLoginUrl(url);
         runOnUiThread(new Runnable() {
             @Override public void run() {
                 try {
                     if (loginWeb == null) {
                         WebView popup = createLoginWebView();
-                        if (popup != null) popup.loadUrl(url);
+                        if (popup != null) popup.loadUrl(u);
                     } else {
-                        loginWeb.loadUrl(url);
+                        loginWeb.loadUrl(u);
                     }
-                    dlog("showLoginPage " + url);
+                    dlog("showLoginPage " + u);
                 } catch (Throwable t) { dlog("showLoginPage failed: " + t); }
             }
         });
@@ -1537,10 +1761,11 @@ public class MainActivity extends Activity {
         String js = "(function(){var res={url:location.href,qr:''};try{var a=[];"
                 + "document.querySelectorAll('iframe').forEach(function(f){if(f.src)a.push(f.src)});"
                 + "document.querySelectorAll('img').forEach(function(i){if(i.src)a.push(i.src)});"
-                + "var h=document.documentElement.innerHTML;var i0=h.indexOf('open.weixin.qq.com');"
-                + "if(i0>=0){var seg=h.slice(i0-8,i0+700);var e=seg.length;var q1=seg.indexOf('\"');var q2=seg.indexOf(\"'\");if(q1>=0)e=Math.min(e,q1);if(q2>=0)e=Math.min(e,q2);"
-                + "a.unshift(('https://'+seg.slice(0,e)).replace(/&amp;/g,'&'));}"
-                + "for(var k=0;k<a.length;k++){var u=a[k].replace(/&amp;/g,'&');if(u.indexOf('qrconnect')>=0||u.indexOf('open.weixin.qq.com')>=0){res.qr=u;break}}"
+                + "document.querySelectorAll('a').forEach(function(x){if(x.href)a.push(x.href)});"
+                + "var h=document.documentElement.innerHTML||'';"
+                + "h=h.split('&amp;').join('&').split(String.fromCharCode(92)+'u0026').join('&').split(String.fromCharCode(92)+'/').join('/');"
+                + "var re=/https?://open[.]weixin[.]qq[.]com/connect/qrconnect[?][^\"'<> ]+/g;var mm;var guard=0;while((mm=re.exec(h))&&guard<6){a.unshift(mm[0]);guard++;}"
+                + "for(var k=0;k<a.length;k++){var u=String(a[k]);if(u.indexOf('open.weixin.qq.com')>=0&&u.indexOf('qrconnect')>=0){res.qr=u;break}}"
                 + "}catch(e){}return JSON.stringify(res)})()";
         w.evaluateJavascript(js, new ValueCallback<String>() {
             @Override public void onReceiveValue(String value) {
@@ -1563,18 +1788,24 @@ public class MainActivity extends Activity {
         final WebView w = loginWeb;
         if (w == null) { Toast.makeText(this, "登录窗口已关闭", Toast.LENGTH_SHORT).show(); return; }
         String js = "(function(){try{"
+                + "var bodyT=(document.body.innerText||'');if(bodyT.indexOf('授权已完成')>=0||bodyT.indexOf('登录成功')>=0)return 'done';"
                 + "var all=function(){return Array.prototype.slice.call(document.querySelectorAll('button,a,[role=button],div,span'))};"
                 + "var clickBy=function(w2,maxLen){var els=all();for(var i=0;i<els.length;i++){var e=els[i];var t=(e.innerText||e.textContent||'').trim();if(t.length>0&&t.length<=maxLen){for(var k=0;k<w2.length;k++){if(t.indexOf(w2[k])>=0){try{e.click();return t}catch(_){}}}}}return ''};"
-                + "var a=clickBy(['切换','其他账号'],20);"
-                + "if(a){setTimeout(function(){clickBy(['微信','WeChat'],16)},1600);return 'switched:'+a;}"
+                + "var a=clickBy(['切换其他账号登录','切换其他账号','其他账号登录','切换'],20);"
+                + "if(a){setTimeout(function(){clickBy(['切换账号登录','切换账号'],16)},1400);setTimeout(function(){clickBy(['微信','WeChat'],16)},3000);setTimeout(function(){clickBy(['微信','WeChat'],16)},4600);return 'switched:'+a;}"
                 + "var b=clickBy(['微信','WeChat'],16);return b?('clicked:'+b):'none';"
                 + "}catch(e){return 'err:'+e}})()";
         w.evaluateJavascript(js, new ValueCallback<String>() {
             @Override public void onReceiveValue(String v) {
-                dlog("login-switch " + v);
+                String vv = v == null ? "" : v;
+                dlog("login-switch " + vv);
+                if (vv.contains("done")) {
+                    runOnUiThread(new Runnable() { @Override public void run() { dismissLoginDialog(); Toast.makeText(MainActivity.this, "已登录成功", Toast.LENGTH_SHORT).show(); } });
+                    return;
+                }
                 new Handler(Looper.getMainLooper()).postDelayed(new Runnable() {
                     @Override public void run() { captureLoginQrAndOpenWeChat(); }
-                }, 3600);
+                }, 6800);
             }
         });
     }
@@ -1629,31 +1860,48 @@ public class MainActivity extends Activity {
         Toast.makeText(this, "没找到微信", Toast.LENGTH_SHORT).show();
     }
 
-    /** Try to open the WeChat authorization link directly in WeChat; fall back to the gallery-scan path. */
+    /** Open the WeChat authorization link inside WeChat (businessWebview), then fall back to the QR screenshot flow. */
     void openLoginInWeChat() {
         final WebView w = loginWeb;
         if (w == null) { Toast.makeText(this, "登录窗口已关闭", Toast.LENGTH_SHORT).show(); return; }
         refreshLoginInfo();
+        new Handler(Looper.getMainLooper()).postDelayed(new Runnable() {
+            @Override public void run() { openLoginInWeChatNow(); }
+        }, 900);
+    }
+
+    void openLoginInWeChatNow() {
         String qr = (loginQrUrl != null && loginQrUrl.startsWith("http")) ? loginQrUrl : null;
-        if (qr != null) {
-            try {
-                Intent i = new Intent(Intent.ACTION_VIEW, Uri.parse(qr));
-                i.setPackage("com.tencent.mm");
-                i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-                startActivity(i);
-                dlog("wechat pkg qr ok");
-                Toast.makeText(this, "已用微信打开授权链接，请在微信中确认授权", Toast.LENGTH_LONG).show();
-                return;
-            } catch (Throwable t) { dlog("wechat pkg qr failed: " + t); }
-            try {
-                Intent i = new Intent(Intent.ACTION_VIEW, Uri.parse(qr));
-                i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-                startActivity(i);
-                dlog("browser qr ok");
-                Toast.makeText(this, "已打开微信授权链接（若跳到微信请直接确认）", Toast.LENGTH_LONG).show();
-                return;
-            } catch (Throwable t) { dlog("browser qr failed: " + t); }
+        if (qr == null) {
+            Toast.makeText(this, "没找到微信授权链接，改用相册扫码方式…", Toast.LENGTH_SHORT).show();
+            saveLoginQrAndOpenWeChat();
+            return;
         }
+        try {
+            Intent i = new Intent(Intent.ACTION_VIEW, Uri.parse("weixin://dl/businessWebview/link/?url=" + Uri.encode(qr)));
+            i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            startActivity(i);
+            dlog("wechat businessWebview ok");
+            Toast.makeText(this, "已拉起微信授权页，请在微信里点「允许」；授权完成后回 App 会自动登录", Toast.LENGTH_LONG).show();
+            return;
+        } catch (Throwable t) { dlog("wechat businessWebview failed: " + t); }
+        try {
+            Intent i = new Intent(Intent.ACTION_VIEW, Uri.parse(qr));
+            i.setPackage("com.tencent.mm");
+            i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            startActivity(i);
+            dlog("wechat pkg qr ok");
+            Toast.makeText(this, "已用微信打开授权链接，请在微信中确认授权", Toast.LENGTH_LONG).show();
+            return;
+        } catch (Throwable t) { dlog("wechat pkg qr failed: " + t); }
+        try {
+            Intent i = new Intent(Intent.ACTION_VIEW, Uri.parse(qr));
+            i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            startActivity(i);
+            dlog("browser qr ok");
+            Toast.makeText(this, "已打开微信授权链接（若跳到微信请直接确认）", Toast.LENGTH_LONG).show();
+            return;
+        } catch (Throwable t) { dlog("browser qr failed: " + t); }
         Toast.makeText(this, "改用相册扫码方式登录…", Toast.LENGTH_SHORT).show();
         saveLoginQrAndOpenWeChat();
     }
@@ -1703,6 +1951,8 @@ public class MainActivity extends Activity {
         runOnUiThread(new Runnable() {
             @Override public void run() {
                 if (text == null || text.isEmpty()) { status.setVisibility(View.GONE); return; }
+                boolean starting = text.startsWith("正在");
+                if (starting && startShell != null && startShell.getVisibility() == View.VISIBLE) { status.setVisibility(View.GONE); return; }
                 status.setVisibility(View.VISIBLE);
                 status.setText(text);
             }
@@ -1936,7 +2186,7 @@ public class MainActivity extends Activity {
             String h = hosts[i];
             if (h == null) continue;
             Socket s = new Socket();
-            try { s.connect(new InetSocketAddress(h, port), 800); return true; }
+            try { s.connect(new InetSocketAddress(h, port), 300); return true; }
             catch (Throwable t) { }
             finally { try { s.close(); } catch (Throwable t) {} }
         }
