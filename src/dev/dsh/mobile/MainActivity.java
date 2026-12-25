@@ -102,6 +102,7 @@ public class MainActivity extends Activity {
     int autoRestarts = 0;
     long lastBackPress = 0;
     long lastAuthReload = 0;
+    volatile boolean githubVpnCheckRunning = false;
 
     void dlog(String s) {
         try { appendLine(new File(getExternalFilesDir(null), "webview-debug.log"), s); } catch (Throwable t) {}
@@ -297,6 +298,11 @@ public class MainActivity extends Activity {
         deviceBridge.start();
         try {
             startForegroundService(new Intent(this, EngineService.class));
+        try {
+            new Handler(Looper.getMainLooper()).postDelayed(new Runnable() { @Override public void run() {
+                try { checkGithubAndOpenVpn(); } catch (Throwable t) {}
+            } }, 15000);
+        } catch (Throwable t) {}
         } catch (Throwable t) { Log.w(TAG, "start service: " + t); }
         startEngineThread();
         try {
@@ -503,6 +509,52 @@ public class MainActivity extends Activity {
             return rootV;
         } catch (Throwable t) { return null; }
     }
+
+    /** Open iKuuuVPN (on the main display) only when GitHub is unreachable directly, then try to connect it. */
+    boolean githubReachable() {
+        java.net.HttpURLConnection c = null;
+        try {
+            c = (java.net.HttpURLConnection) new java.net.URL("https://api.github.com/").openConnection();
+            c.setConnectTimeout(5000);
+            c.setReadTimeout(5000);
+            c.setRequestMethod("HEAD");
+            int code = c.getResponseCode();
+            return code > 0 && code < 500;
+        } catch (Throwable t) { return false; }
+        finally { try { if (c != null) c.disconnect(); } catch (Throwable t) {} }
+    }
+
+    void checkGithubAndOpenVpn() {
+        if (githubVpnCheckRunning) return;
+        githubVpnCheckRunning = true;
+        new Thread(new Runnable() { @Override public void run() {
+            try {
+                boolean ok = githubReachable();
+                dlog("github reachable=" + ok);
+                if (ok) return;
+                try {
+                    Intent i = getPackageManager().getLaunchIntentForPackage("org.ikuuu.vpn");
+                    if (i == null) return;
+                    i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                    try {
+                        android.app.ActivityOptions opts = android.app.ActivityOptions.makeBasic();
+                        opts.setLaunchDisplayId(0);
+                        startActivity(i, opts.toBundle());
+                    } catch (Throwable t2) { startActivity(i); }
+                    dlog("github unreachable -> opened VPN app");
+                    Thread.sleep(1800);
+                    try { String r1 = DshAccessibilityService.tapText("点击连接"); dlog("vpn tap1 " + r1); } catch (Throwable t3) {}
+                    Thread.sleep(1500);
+                    try { String r2 = DshAccessibilityService.tapXYResult(609, 720); dlog("vpn tap2 " + r2); } catch (Throwable t4) {}
+                    Thread.sleep(6000);
+                    dlog("after VPN attempt github reachable=" + githubReachable());
+                } catch (Throwable t) { dlog("open vpn failed " + t); }
+            } catch (Throwable t) { dlog("checkGithubAndOpenVpn err " + t); }
+            finally { githubVpnCheckRunning = false; }
+        } }, "dsh-gh-vpn").start();
+    }
+
+    void ensureGithubConnection() { checkGithubAndOpenVpn(); }
 
     /** If the WebView landed on dsh web's "authentication required" page (stale token URL), reload the current engine URL. */
     void checkAuthErrorAndReload(final WebView v) {
