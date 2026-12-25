@@ -529,7 +529,7 @@ class SettingPageActivity : Activity() {
             }.start()
         }
         val lan = File(filesDir, ".lan-access").exists()
-        row("局域网访问（电脑浏览器访问手机 DSH）", if (lan) "已开启（同一 WiFi 有效，含令牌）" else "未开启") {
+        row("局域网访问（手机/平板/电脑浏览器访问本机 DSH）", if (lan) "已开启（同一 WiFi 有效，含令牌）" else "未开启") {
             val cur = File(filesDir, ".lan-access").exists()
             try {
                 if (cur) File(filesDir, ".lan-access").delete() else File(filesDir, ".lan-access").createNewFile()
@@ -538,7 +538,51 @@ class SettingPageActivity : Activity() {
             Toast.makeText(this, if (cur) "已关闭局域网访问，正在重启引擎…" else "已开启局域网访问，正在重启引擎…", Toast.LENGTH_LONG).show()
             finish()
         }
-        text("提示：内嵌无线 ADB（保持无线调试开启）优先，无需 Shizuku；Shizuku 仅在 ADB 通道不可用时回退。")
+        if (lan) {
+            var eu = ""
+            try { eu = String(java.nio.file.Files.readAllBytes(File(filesDir, "engine-url.txt").toPath()), StandardCharsets.UTF_8).trim() } catch (t: Throwable) {}
+            if (eu.startsWith("http")) {
+                var lanUrl = eu
+                try {
+                    val host = MainActivity.lanIp()
+                    if (host != null) lanUrl = lanUrl.replace("127.0.0.1", host).replace("localhost", host)
+                } catch (t: Throwable) {}
+                text("本机 DSH 地址（同一 WiFi 下，平板 / 电脑浏览器 / DSH Mobile 都能打开）：\n" + lanUrl)
+                button("复制本机 DSH 地址") {
+                    try {
+                        val cm = getSystemService(CLIPBOARD_SERVICE) as android.content.ClipboardManager
+                        cm.setPrimaryClip(android.content.ClipData.newPlainText("DSH Mobile", lanUrl))
+                        Toast.makeText(this, "已复制本机 DSH 地址", Toast.LENGTH_SHORT).show()
+                    } catch (t: Throwable) { Toast.makeText(this, "复制失败：$t", Toast.LENGTH_SHORT).show() }
+                }
+                button("通过蓝牙 / 微信发送本机地址（交接给对方设备）") {
+                    try {
+                        val i = Intent(Intent.ACTION_SEND)
+                        i.type = "text/plain"
+                        i.putExtra(Intent.EXTRA_TEXT, lanUrl + "\n（在对方设备的 DSH Mobile：设置 → 手机权限 → 打开其他设备的 DSH，粘贴此地址即可互相操作）")
+                        startActivity(Intent.createChooser(i, "通过蓝牙/其他应用发送 DSH 地址"))
+                    } catch (t: Throwable) { Toast.makeText(this, "分享失败：$t", Toast.LENGTH_SHORT).show() }
+                }
+            }
+        }
+        row("打开其他设备的 DSH（局域网互联）", "粘贴对方地址，如 http://192.168.1.5:38471/?token=…") {
+            val et = EditText(this)
+            et.hint = "http://192.168.1.5:38471/?token=…"
+            et.setSingleLine(true)
+            AlertDialog.Builder(this).setTitle("打开其他设备的 DSH").setView(et)
+                .setNegativeButton("取消", null)
+                .setPositiveButton("打开") { _, _ ->
+                    val u = et.text.toString().trim()
+                    if (u.startsWith("http")) {
+                        try {
+                            MainActivity.current?.showWebPage(u)
+                            finish()
+                            try { SettingsActivity.current?.finish() } catch (t: Throwable) {}
+                        } catch (t: Throwable) { Toast.makeText(this, "打开失败：$t", Toast.LENGTH_SHORT).show() }
+                    } else Toast.makeText(this, "地址需以 http:// 开头", Toast.LENGTH_SHORT).show()
+                }.show()
+        }
+        text("提示：两台设备都开启「局域网访问」（同一 WiFi）后，可用蓝牙/微信把本机地址发给平板；平板安装 APK 在 Download/DSH-Mobile-1.0.0.apk。内嵌无线 ADB 优先，无需 Shizuku。")
     }
 
     private fun aboutPage() {
