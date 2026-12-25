@@ -101,6 +101,7 @@ public class MainActivity extends Activity {
     static volatile boolean engineAlive = false;
     int autoRestarts = 0;
     long lastBackPress = 0;
+    long lastAuthReload = 0;
 
     void dlog(String s) {
         try { appendLine(new File(getExternalFilesDir(null), "webview-debug.log"), s); } catch (Throwable t) {}
@@ -159,7 +160,7 @@ public class MainActivity extends Activity {
                 String h = url == null ? "" : url;
                 String lip = lanIp();
                 boolean enginePage = h.contains("127.0.0.1:" + PORT) || h.contains("localhost:" + PORT) || (lip != null && h.contains(lip + ":" + PORT));
-                if (enginePage) { waitWebReadyAndHideShell(view, 0); if (pendingHomeCheck) { pendingHomeCheck = false; ensureHomePage(view); } }
+                if (enginePage) { checkAuthErrorAndReload(view); waitWebReadyAndHideShell(view, 0); if (pendingHomeCheck) { pendingHomeCheck = false; ensureHomePage(view); } }
             }
             @Override
             public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
@@ -503,6 +504,28 @@ public class MainActivity extends Activity {
         } catch (Throwable t) { return null; }
     }
 
+    /** If the WebView landed on dsh web's "authentication required" page (stale token URL), reload the current engine URL. */
+    void checkAuthErrorAndReload(final WebView v) {
+        if (v == null) return;
+        try {
+            v.evaluateJavascript("(function(){try{var t=(document.body&&document.body.innerText)||'';return t.indexOf('dsh web authentication required')>=0?'1':'0';}catch(e){return '0';}})()", new ValueCallback<String>() {
+                @Override public void onReceiveValue(String val) {
+                    if (val != null && val.contains("1")) {
+                        String eu = readText(new File(filesDir, "engine-url.txt"));
+                        if (eu != null && eu.startsWith("http")) {
+                            long now = System.currentTimeMillis();
+                            if (now - lastAuthReload > 4000) {
+                                lastAuthReload = now;
+                                dlog("auth error page -> reload " + eu);
+                                try { v.loadUrl(eu.trim()); } catch (Throwable t) {}
+                            }
+                        }
+                    }
+                }
+            });
+        } catch (Throwable t) {}
+    }
+
     /** Keep the start shell until the official UI is actually rendered (not its "Loading plugins..." page). */
     void waitWebReadyAndHideShell(final WebView v, final int tries) {
         if (v == null || tries > 24) { hideStartShell(); return; }
@@ -842,7 +865,7 @@ public class MainActivity extends Activity {
     void evalHomePage(final Runnable ifHome, final Runnable ifNotHome) {
         try {
             if (web == null) { ifHome.run(); return; }
-            String js = "(function(){try{var vis=function(e){try{var r=e.getBoundingClientRect();return e.getClientRects().length>0&&r.width>0&&r.height>0&&r.right>0&&r.left<window.innerWidth&&r.bottom>0&&r.top<window.innerHeight;}catch(_){return false;}};var cs=document.querySelectorAll('button,[role=button],a,[tabindex]');for(var i=0;i<cs.length;i++){var e=cs[i];if(!vis(e))continue;var t=((e.innerText||e.textContent||'')+' '+(e.getAttribute('aria-label')||'')).trim();if(t==='关闭')return 'other';}if(document.querySelector('[data-state=\"open\"],[role=\"dialog\"],[role=\"menu\"]'))return 'other';var hc=!!document.querySelector('[contenteditable=\"true\"],textarea');return hc?'home':'other';}catch(e){return 'home';}})()";
+            String js = "(function(){try{var vis=function(e){try{var r=e.getBoundingClientRect();return e.getClientRects().length>0&&r.width>0&&r.height>0&&r.right>0&&r.left<window.innerWidth&&r.bottom>0&&r.top<window.innerHeight;}catch(_){return false;}};var cs=document.querySelectorAll('button,[role=button],a,[tabindex]');for(var i=0;i<cs.length;i++){var e=cs[i];if(!vis(e))continue;var t=((e.innerText||e.textContent||'')+' '+(e.getAttribute('aria-label')||'')).trim();if(t==='关闭')return 'other';}var dd=document.querySelectorAll('[data-state=\"open\"],[role=\"dialog\"],[role=\"menu\"]');var anyOpen=false;for(var k=0;k<dd.length;k++){if(vis(dd[k])){anyOpen=true;break;}}if(anyOpen)return 'other';var hc=!!document.querySelector('[contenteditable=\"true\"],textarea');return hc?'home':'other';}catch(e){return 'home';}})()";
             web.evaluateJavascript(js, new ValueCallback<String>() {
                 @Override public void onReceiveValue(String v) {
                     boolean home = v != null && v.indexOf("home") >= 0;
@@ -900,7 +923,7 @@ public class MainActivity extends Activity {
                 new Runnable() { @Override public void run() { try { if (web != null) web.reload(); } catch (Throwable t) {} } });
     }
     void doExitBack() {
-        try { if (web != null && web.canGoBack()) { web.goBack(); return; } } catch (Throwable t) {}
+        // Home page: always use the double-back exit (SPA history makes canGoBack() true on the welcome page).
         long now = System.currentTimeMillis();
         if (now - lastBackPress < 2000) {
             lastBackPress = 0;
