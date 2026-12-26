@@ -334,6 +334,7 @@ public class MainActivity extends Activity {
         } catch (Throwable t) {}
     }
 
+    /** Start shell that mirrors the official welcome page (brand + home/模式 + input box); the "starting" hint sits right under the input box. */
     View buildStartShell() {
         try {
             float d = getResources().getDisplayMetrics().density;
@@ -342,19 +343,18 @@ public class MainActivity extends Activity {
             rootV.setClickable(true);
             LinearLayout col = new LinearLayout(this);
             col.setOrientation(LinearLayout.VERTICAL);
-            // top bar: ≡ on the left, 3 tool glyphs + right-panel toggle on the right (like the official welcome page)
+            // top bar: ≡ left; ▤ >_ ⋯ ◫ right (same as the official top bar)
             LinearLayout top = new LinearLayout(this);
             top.setOrientation(LinearLayout.HORIZONTAL);
             top.setGravity(android.view.Gravity.CENTER_VERTICAL);
-            top.setPadding((int) (16 * d), (int) (12 * d), (int) (12 * d), (int) (6 * d));
+            top.setPadding((int) (16 * d), (int) (14 * d), (int) (12 * d), (int) (6 * d));
             TextView ham = new TextView(this);
             ham.setText("≡");
             ham.setTextColor(0xFF2B2F36);
             ham.setTextSize(22);
             ham.setPadding((int) (4 * d), 0, (int) (4 * d), 0);
             top.addView(ham);
-            View sp = new View(this);
-            top.addView(sp, new LinearLayout.LayoutParams(0, 1, 1));
+            top.addView(new View(this), new LinearLayout.LayoutParams(0, 1, 1));
             String[] glyphs = new String[]{"▤", ">_", "⋯", "◫"};
             for (int gi = 0; gi < glyphs.length; gi++) {
                 TextView g = new TextView(this);
@@ -366,36 +366,20 @@ public class MainActivity extends Activity {
                 top.addView(g, new LinearLayout.LayoutParams(gsz, gsz));
             }
             col.addView(top);
-            // center: brand + loading line
-            LinearLayout center = new LinearLayout(this);
-            center.setOrientation(LinearLayout.VERTICAL);
-            center.setGravity(android.view.Gravity.CENTER_HORIZONTAL);
-            col.addView(center, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1));
-            center.addView(new View(this), new LinearLayout.LayoutParams(1, 0, 1));
+            col.addView(new View(this), new LinearLayout.LayoutParams(1, 0, 1f));
+            LinearLayout mid = new LinearLayout(this);
+            mid.setOrientation(LinearLayout.VERTICAL);
+            mid.setPadding((int) (16 * d), 0, (int) (16 * d), 0);
+            // brand row (centered)
             LinearLayout brand = new LinearLayout(this);
             brand.setOrientation(LinearLayout.HORIZONTAL);
-            brand.setGravity(android.view.Gravity.CENTER_VERTICAL);
-            TextView logo = new TextView(this);
-            logo.setText("D");
-            logo.setTextColor(0xFFFFFFFF);
-            logo.setTextSize(18);
-            logo.getPaint().setFakeBoldText(true);
-            logo.setGravity(android.view.Gravity.CENTER);
-            android.graphics.drawable.GradientDrawable lbg = new android.graphics.drawable.GradientDrawable();
-            lbg.setShape(android.graphics.drawable.GradientDrawable.RECTANGLE);
-            lbg.setCornerRadius(10 * d);
-            lbg.setColor(0xFF4D6BFE);
-            logo.setBackground(lbg);
-            int lsz = (int) (34 * d);
-            brand.addView(logo, new LinearLayout.LayoutParams(lsz, lsz));
+            brand.setGravity(android.view.Gravity.CENTER);
             TextView title = new TextView(this);
             title.setText("探索未至之境");
-            title.setTextColor(0xFF14161A);
-            title.setTextSize(28);
+            title.setTextColor(0xFF101216);
+            title.setTextSize(30);
             title.getPaint().setFakeBoldText(true);
-            LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-            tlp.leftMargin = (int) (8 * d);
-            brand.addView(title, tlp);
+            brand.addView(title);
             TextView badge = new TextView(this);
             badge.setText("预览版");
             badge.setTextColor(0xFF4D6BFE);
@@ -408,42 +392,21 @@ public class MainActivity extends Activity {
             LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
             blp.leftMargin = (int) (8 * d);
             brand.addView(badge, blp);
-            center.addView(brand);
-            LinearLayout loadRow = new LinearLayout(this);
-            loadRow.setOrientation(LinearLayout.HORIZONTAL);
-            loadRow.setGravity(android.view.Gravity.CENTER);
-            try {
-                android.widget.ProgressBar pb = new android.widget.ProgressBar(this);
-                pb.setIndeterminate(true);
-                pb.setIndeterminateTintList(android.content.res.ColorStateList.valueOf(0xFF8A8F98));
-                int pbs = (int) (16 * d);
-                loadRow.addView(pb, new LinearLayout.LayoutParams(pbs, pbs));
-            } catch (Throwable t) {}
-            TextView tip = new TextView(this);
-            tip.setText("正在启动本地引擎…");
-            tip.setTextColor(0xFF8A8F98);
-            tip.setTextSize(13);
-            LinearLayout.LayoutParams tipLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-            tipLp.leftMargin = (int) (6 * d);
-            loadRow.addView(tip, tipLp);
-            LinearLayout.LayoutParams lrlp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-            lrlp.topMargin = (int) (18 * d);
-            center.addView(loadRow, lrlp);
-            center.addView(new View(this), new LinearLayout.LayoutParams(1, 0, 1));
-            // picker row (workspace + mode)
+            mid.addView(brand);
+            // picker row (left aligned, like the official welcome page)
             LinearLayout pick = new LinearLayout(this);
             pick.setOrientation(LinearLayout.HORIZONTAL);
             pick.setGravity(android.view.Gravity.CENTER_VERTICAL);
-            pick.setPadding((int) (18 * d), 0, (int) (18 * d), (int) (8 * d));
+            pick.setPadding((int) (2 * d), (int) (12 * d), 0, (int) (8 * d));
             TextView p1 = new TextView(this);
             p1.setText("home  ⌄");
             p1.setTextColor(0xFF3A3F46);
-            p1.setTextSize(13);
+            p1.setTextSize(14);
             pick.addView(p1);
             TextView p2 = new TextView(this);
             p2.setText("标准模式  ⌄");
             p2.setTextColor(0xFF3A3F46);
-            p2.setTextSize(13);
+            p2.setTextSize(14);
             p2.setPadding((int) (10 * d), (int) (4 * d), (int) (10 * d), (int) (4 * d));
             android.graphics.drawable.GradientDrawable p2bg = new android.graphics.drawable.GradientDrawable();
             p2bg.setCornerRadius(10 * d);
@@ -452,11 +415,8 @@ public class MainActivity extends Activity {
             LinearLayout.LayoutParams p2lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
             p2lp.leftMargin = (int) (10 * d);
             pick.addView(p2, p2lp);
-            col.addView(pick);
+            mid.addView(pick);
             // input card
-            LinearLayout inWrap = new LinearLayout(this);
-            inWrap.setOrientation(LinearLayout.VERTICAL);
-            inWrap.setPadding((int) (14 * d), (int) (4 * d), (int) (14 * d), (int) (16 * d));
             LinearLayout inBar = new LinearLayout(this);
             inBar.setOrientation(LinearLayout.VERTICAL);
             android.graphics.drawable.GradientDrawable ibg = new android.graphics.drawable.GradientDrawable();
@@ -464,9 +424,9 @@ public class MainActivity extends Activity {
             ibg.setCornerRadius(22 * d);
             ibg.setStroke((int) (1 * d), 0xFFE5E8EC);
             inBar.setBackground(ibg);
-            inBar.setPadding((int) (14 * d), (int) (14 * d), (int) (12 * d), (int) (10 * d));
+            inBar.setPadding((int) (16 * d), (int) (14 * d), (int) (14 * d), (int) (12 * d));
             TextView hint = new TextView(this);
-            hint.setText("描述任务，/ 调用指令，@ 文件或会话");
+            hint.setText("描述你想要构建的内容，/ 调用指令，@ 文件或对话");
             hint.setTextColor(0xFFB0B5BD);
             hint.setTextSize(15);
             inBar.addView(hint);
@@ -474,7 +434,7 @@ public class MainActivity extends Activity {
             btnRow.setOrientation(LinearLayout.HORIZONTAL);
             btnRow.setGravity(android.view.Gravity.CENTER_VERTICAL);
             LinearLayout.LayoutParams brlp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-            brlp.topMargin = (int) (20 * d);
+            brlp.topMargin = (int) (18 * d);
             inBar.addView(btnRow, brlp);
             TextView plus = new TextView(this);
             plus.setText("+");
@@ -499,8 +459,30 @@ public class MainActivity extends Activity {
             send.setBackground(sbg);
             int ssz = (int) (34 * d);
             btnRow.addView(send, new LinearLayout.LayoutParams(ssz, ssz));
-            inWrap.addView(inBar);
-            col.addView(inWrap);
+            mid.addView(inBar);
+            // starting hint directly under the input box (centered)
+            LinearLayout loadRow = new LinearLayout(this);
+            loadRow.setOrientation(LinearLayout.HORIZONTAL);
+            loadRow.setGravity(android.view.Gravity.CENTER);
+            try {
+                android.widget.ProgressBar pb = new android.widget.ProgressBar(this);
+                pb.setIndeterminate(true);
+                pb.setIndeterminateTintList(android.content.res.ColorStateList.valueOf(0xFF8A8F98));
+                int pbs = (int) (15 * d);
+                loadRow.addView(pb, new LinearLayout.LayoutParams(pbs, pbs));
+            } catch (Throwable t) {}
+            TextView tip = new TextView(this);
+            tip.setText("正在启动本地引擎…");
+            tip.setTextColor(0xFF8A8F98);
+            tip.setTextSize(12);
+            LinearLayout.LayoutParams tipLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            tipLp.leftMargin = (int) (6 * d);
+            loadRow.addView(tip, tipLp);
+            LinearLayout.LayoutParams lrlp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            lrlp.topMargin = (int) (10 * d);
+            mid.addView(loadRow, lrlp);
+            col.addView(mid);
+            col.addView(new View(this), new LinearLayout.LayoutParams(1, 0, 1.35f));
             int sw0 = getResources().getDisplayMetrics().widthPixels;
             int mw0 = (int) (720 * d);
             FrameLayout.LayoutParams clp0 = new FrameLayout.LayoutParams(sw0 > mw0 ? mw0 : ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT);
