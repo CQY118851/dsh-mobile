@@ -2179,6 +2179,7 @@ public class MainActivity extends Activity {
             // Git + bash + less come from Termux binaries renamed to lib*.so in the APK and
             // symlinked here so the engine's PATH can run them.
             linkTool(binDir, "bash", new File(nativeDir, "libbash.so"));
+            linkTool(binDir, "sh", new File(nativeDir, "libbash.so"));
             linkTool(binDir, "git", new File(nativeDir, "libgit.so"));
             linkTool(binDir, "less", new File(nativeDir, "libless.so"));
             linkTool(binDir, "git-remote-http", new File(nativeDir, "libgit-remote-http.so"));

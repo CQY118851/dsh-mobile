@@ -72,6 +72,7 @@ class EngineService : Service() {
                 linkTool(binDir, "node", File(nodeExe))
                 linkTool(binDir, "rg", File(nativeDir, "librg.so"))
                 linkTool(binDir, "bash", File(nativeDir, "libbash.so"))
+                linkTool(binDir, "sh", File(nativeDir, "libbash.so"))
                 linkTool(binDir, "git", File(nativeDir, "libgit.so"))
                 linkTool(binDir, "less", File(nativeDir, "libless.so"))
                 linkTool(binDir, "git-remote-http", File(nativeDir, "libgit-remote-http.so"))
