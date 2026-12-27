@@ -75,6 +75,7 @@ public class MainActivity extends Activity {
     static final String REPLY_CHANNEL_ID = "dsh_reply";
     static final int REPLY_NOTIFICATION_ID = 7302;
     static final int REQ_RUNTIME_PERMS = 1005;
+    static final String DESKTOP_USER_AGENT = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
     volatile boolean resumed = false;
 
     WebView web;
@@ -418,7 +419,11 @@ public class MainActivity extends Activity {
         s.setSupportZoom(false);
         s.setBuiltInZoomControls(false);
         s.setDisplayZoomControls(false);
-        s.setUserAgentString(s.getUserAgentString() + " DSHMobile/1.0");
+        if (getResources().getConfiguration().smallestScreenWidthDp >= 600) {
+            s.setUserAgentString(DESKTOP_USER_AGENT);
+        } else {
+            s.setUserAgentString(s.getUserAgentString() + " DSHMobile/1.0");
+        }
         web.setBackgroundColor(Color.WHITE);
         try { WebView.setWebContentsDebuggingEnabled((getApplicationInfo().flags & android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0); } catch (Throwable t) {}
         web.setWebViewClient(new WebViewClient() {
@@ -1384,6 +1389,9 @@ public class MainActivity extends Activity {
         ps.setAllowContentAccess(true);
         ps.setJavaScriptCanOpenWindowsAutomatically(true);
         ps.setSupportMultipleWindows(false);
+        ps.setUserAgentString(DESKTOP_USER_AGENT);
+        ps.setUseWideViewPort(true);
+        ps.setLoadWithOverviewMode(true);
         popup.setBackgroundColor(Color.WHITE);
         popup.setWebViewClient(new WebViewClient() {
             @Override
@@ -2954,7 +2962,8 @@ public class MainActivity extends Activity {
             env.put("DSH_ANDROID_TZ", "Asia/Shanghai");
             env.put("DSH_NODE_BIN", nodeExe);
             env.put("DSH_NATIVE_DIR", nativeDir.getAbsolutePath());
-            env.put("LD_LIBRARY_PATH", nativeDir.getAbsolutePath());
+            File extraNativeLibs = NativeLibs.ensureExtraLibs(MainActivity.this);
+            env.put("LD_LIBRARY_PATH", extraNativeLibs.getAbsolutePath() + ":" + nativeDir.getAbsolutePath());
             env.put("PATH", binDir.getAbsolutePath() + ":/system/bin:/system/xbin");
             env.put("DSH_ANDROID_PACKAGE", getPackageName());
             env.put("DSH_ANDROID_LOCALE", java.util.Locale.getDefault().toLanguageTag());

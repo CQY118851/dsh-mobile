@@ -290,7 +290,8 @@ public class DeviceBridge {
             File home = new File(app.getFilesDir(), "home");
             pb.directory(home);
             Map<String, String> env = pb.environment();
-            env.put("LD_LIBRARY_PATH", nodeExe.getParent());
+            File extraNativeLibs = NativeLibs.ensureExtraLibs(app);
+            env.put("LD_LIBRARY_PATH", extraNativeLibs.getAbsolutePath() + ":" + nodeExe.getParent());
             env.put("HOME", home.getAbsolutePath());
             env.put("ADB_TIMEOUT", String.valueOf(Math.max(1500, timeoutMs - 2500)));
             env.put("TMPDIR", new File(app.getFilesDir(), "cache/tmp").getAbsolutePath());

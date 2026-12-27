@@ -82,6 +82,7 @@ class EngineService : Service() {
                 try { if (existing.isAlive) return } catch (t: Throwable) {}
             }
             val nativeDir = applicationInfo.nativeLibraryDir
+            val extraNativeLibs = NativeLibs.ensureExtraLibs(applicationContext)
             val node = File(nativeDir, "libnodejs.so")
             val homeDir = File(filesDir, "home")
             val dshHome = File(filesDir, "dsh-home")
@@ -98,7 +99,7 @@ class EngineService : Service() {
             val env = pb.environment()
             env["HOME"] = homeDir.absolutePath
             env["DSH_HOME"] = dshHome.absolutePath
-            env["LD_LIBRARY_PATH"] = nativeDir
+            env["LD_LIBRARY_PATH"] = extraNativeLibs.absolutePath + ":" + nativeDir
             env["PATH"] = binDir.absolutePath + ":/system/bin:/system/xbin"
             env["TMPDIR"] = cacheTmp.absolutePath
             env["TZ"] = "Asia/Shanghai"
@@ -137,6 +138,7 @@ class EngineService : Service() {
                 val binDir = File(filesDir, "bin")
                 realHome.mkdirs(); homeDir.mkdirs(); tmpDir.mkdirs(); binDir.mkdirs()
                 val nativeDir = applicationInfo.nativeLibraryDir
+                val extraNativeLibs = NativeLibs.ensureExtraLibs(applicationContext)
                 val tmNode = File(nativeDir, "libnodejs.so")
                 val nodeExe = (if (tmNode.exists()) tmNode else File(nativeDir, "libdshnode.so")).absolutePath
                 linkTool(binDir, "node", File(nodeExe))
@@ -191,7 +193,7 @@ class EngineService : Service() {
                 env["DSH_ANDROID_TZ"] = "Asia/Shanghai"
                 env["DSH_NODE_BIN"] = nodeExe
                 env["DSH_NATIVE_DIR"] = nativeDir
-                env["LD_LIBRARY_PATH"] = nativeDir
+                env["LD_LIBRARY_PATH"] = extraNativeLibs.absolutePath + ":" + nativeDir
                 env["PATH"] = binDir.absolutePath + ":/system/bin:/system/xbin"
                 env["DSH_ANDROID_PACKAGE"] = packageName
                 env["DSH_ANDROID_LOCALE"] = java.util.Locale.getDefault().toLanguageTag()
