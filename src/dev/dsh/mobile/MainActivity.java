@@ -85,6 +85,8 @@ public class MainActivity extends Activity {
         + "<div class='s' style='margin-top:26px'>首次冷启动约需几秒；关闭电池优化后再次打开可秒开</div></div></body></html>";
     ValueCallback<Uri[]> fileCallback;
     WebChromeClient.FileChooserParams fileChooserParams;
+    volatile String pendingPickKind = null;
+    static android.content.Context appCtx = null;
     ArrayList<Uri> cameraUris = new ArrayList<Uri>();
     Uri currentCameraUri;
     DeviceBridge deviceBridge;
@@ -112,6 +114,7 @@ public class MainActivity extends Activity {
     protected void onResume() {
         super.onResume();
         try { if (getDisplay() != null) myDisplayId = getDisplay().getDisplayId(); } catch (Throwable t) {}
+        scheduleLanCheck();
     }
 
     @Override
@@ -119,6 +122,7 @@ public class MainActivity extends Activity {
         super.onCreate(savedInstanceState);
         try { if (getDisplay() != null) myDisplayId = getDisplay().getDisplayId(); } catch (Throwable t) {}
         current = this;
+        try { appCtx = getApplicationContext(); } catch (Throwable t) {}
         getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
         filesDir = getFilesDir();
         nativeDir = new File(getApplicationInfo().nativeLibraryDir);
@@ -155,6 +159,7 @@ public class MainActivity extends Activity {
                 injectWindowOpen(view);
                 applyAiButtons();
                 injectSettingsIntercept(view);
+                injectPickImageMenu(view);
                 injectRightTools(view);
                 injectAutoSidebar(view);
                 applyThinkExpand(view);
@@ -216,22 +221,21 @@ public class MainActivity extends Activity {
             }
             @Override
             public boolean onShowFileChooser(WebView view, ValueCallback<Uri[]> callback, WebChromeClient.FileChooserParams params) {
-                if (fileCallback != null) fileCallback.onReceiveValue(null);
+                if (fileCallback != null) { try { fileCallback.onReceiveValue(null); } catch (Throwable t) {} }
                 fileCallback = callback;
                 fileChooserParams = params;
                 cameraUris.clear();
                 currentCameraUri = null;
-                AlertDialog.Builder b = new AlertDialog.Builder(MainActivity.this);
-                b.setTitle("添加图片 / 文件");
-                b.setItems(new String[]{"拍照（可连续拍多张）", "从相册 / 文件选择（可多选）"}, new DialogInterface.OnClickListener() {
-                    @Override public void onClick(DialogInterface d, int which) {
-                        if (which == 0) startCameraShot(); else startDocumentPicker();
-                    }
-                });
-                b.setOnCancelListener(new DialogInterface.OnCancelListener() {
-                    @Override public void onCancel(DialogInterface d) { finishFileChoice(null); }
-                });
-                b.show();
+                String kind = pendingPickKind;
+                pendingPickKind = null;
+                boolean image = kind != null && kind.contains("image");
+                if (!image && params != null) {
+                    try {
+                        String[] acc = params.getAcceptTypes();
+                        if (acc != null) for (String ac : acc) if (ac != null && ac.contains("image")) image = true;
+                    } catch (Throwable t) {}
+                }
+                if (image) startImagePicker(); else startDocumentPicker();
                 return true;
             }
         });
@@ -305,6 +309,15 @@ public class MainActivity extends Activity {
         } catch (Throwable t) {}
         } catch (Throwable t) { Log.w(TAG, "start service: " + t); }
         startEngineThread();
+        try {
+            android.net.ConnectivityManager cm2 = (android.net.ConnectivityManager) getSystemService(CONNECTIVITY_SERVICE);
+            if (cm2 != null) {
+                cm2.registerDefaultNetworkCallback(new android.net.ConnectivityManager.NetworkCallback() {
+                    @Override public void onAvailable(android.net.Network network) { scheduleLanCheck(); }
+                    @Override public void onLinkPropertiesChanged(android.net.Network network, android.net.LinkProperties lp) { scheduleLanCheck(); }
+                });
+            }
+        } catch (Throwable t) { dlog("net callback failed " + t); }
         try {
             if (android.os.Build.VERSION.SDK_INT >= 33) {
                 getOnBackInvokedDispatcher().registerOnBackInvokedCallback(
@@ -628,6 +641,50 @@ public class MainActivity extends Activity {
             + "}catch(_){}},true);"
             + "}catch(e){}})()";
         v.evaluateJavascript(js, null);
+    }
+
+    /** Add an "图片 image" item right after the official "文件 file" menu item; opens the system image picker. */
+    void injectPickImageMenu(WebView v) {
+        if (v == null) return;
+        String js = "(function(){try{"
+            + "if(window.__dshmImgMenu)return;"
+            + "window.__dshmImgMenu=setInterval(function(){try{"
+            + "if(!document.body)return;"
+            + "var items=document.querySelectorAll('[role=menuitem],button,[role=button]');"
+            + "var fileItem=null;"
+            + "for(var i=0;i<items.length;i++){var e=items[i];var r=e.getBoundingClientRect();if(r.width<=0||r.height<=0)continue;var t=((e.innerText||e.textContent||'')+'').trim();if(t==='文件 file'||(/^文件/.test(t)&&/file/i.test(t))){fileItem=e;break;}}"
+            + "if(!fileItem)return;"
+            + "var parent=fileItem.parentElement;if(!parent)return;"
+            + "if(parent.querySelector('[data-dshm-img]'))return;"
+            + "var img=fileItem.cloneNode(true);"
+            + "img.setAttribute('data-dshm-img','1');try{img.removeAttribute('data-highlighted');}catch(_){}"
+            + "var w=document.createTreeWalker(img,NodeFilter.SHOW_TEXT,null,false),n;"
+            + "while((n=w.nextNode())){if(!n.nodeValue)continue;var v=n.nodeValue;if(v.indexOf('文件')>=0)v=v.replace('文件','图片');if(/file/i.test(v))v=v.replace(/file/gi,'image');n.nodeValue=v;}"
+            + "try{var al=img.getAttribute('aria-label');if(al&&al.indexOf('文件')>=0)img.setAttribute('aria-label',al.replace('文件','图片'));}catch(_){}"
+            + "img.addEventListener('click',function(ev){try{ev.preventDefault();ev.stopImmediatePropagation();ev.stopPropagation();}catch(_){};try{if(window.DSHMobile&&window.DSHMobile.pickImage)window.DSHMobile.pickImage();}catch(_){};setTimeout(function(){try{var inp=document.querySelector('input[type=file]');if(inp)inp.click();}catch(_){}},30);},true);"
+            + "parent.insertBefore(img,fileItem.nextSibling);"
+            + "}catch(_){}},700);"
+            + "}catch(e){}})()";
+        v.evaluateJavascript(js, null);
+    }
+
+    void scheduleLanCheck() {
+        try {
+            new Handler(Looper.getMainLooper()).postDelayed(new Runnable() { @Override public void run() { checkLanIpAndRestart(); } }, 1500);
+        } catch (Throwable t) {}
+    }
+
+    /** LAN access binds a concrete WiFi IP: when the IP changes, restart the engine so the URL follows the new IP. */
+    void checkLanIpAndRestart() {
+        try {
+            if (!new File(filesDir, ".lan-access").exists()) return;
+            String cur = readText(new File(filesDir, "engine-url.txt"));
+            String ip = lanIp();
+            if (cur == null || ip == null || ip.isEmpty() || !cur.trim().startsWith("http")) return;
+            if (cur.contains("://" + ip + ":")) return;
+            dlog("lan ip changed -> restart engine, new ip " + ip);
+            restartEngine();
+        } catch (Throwable t) {}
     }
 
     /** On wide screens (landscape / tablet) open the official left sidebar automatically, like the desktop UI. */
@@ -1159,6 +1216,10 @@ public class MainActivity extends Activity {
         @JavascriptInterface
         public void closeLogin() {
             runOnUiThread(new Runnable() { @Override public void run() { dismissLoginDialog(); } });
+        }
+        @JavascriptInterface
+        public void pickImage() {
+            pendingPickKind = "image";
         }
         @JavascriptInterface
         public void openSettings() {
@@ -2009,11 +2070,28 @@ public class MainActivity extends Activity {
             Intent i = new Intent(Intent.ACTION_GET_CONTENT);
             i.addCategory(Intent.CATEGORY_OPENABLE);
             i.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
-            boolean image = false;
-            String[] acc = fileChooserParams != null ? fileChooserParams.getAcceptTypes() : null;
-            if (acc != null) for (String a : acc) if (a != null && a.contains("image")) image = true;
-            i.setType(image ? "image/*" : "*/*");
+            i.setType("*/*");
             startActivityForResult(Intent.createChooser(i, "选择文件"), REQ_FILE);
+        } catch (Throwable t) { finishFileChoice(null); }
+    }
+
+    /** Multi-select system image picker (photo picker on Android 13+, GET_CONTENT fallback). */
+    void startImagePicker() {
+        try {
+            if (android.os.Build.VERSION.SDK_INT >= 33) {
+                try {
+                    Intent p = new Intent(MediaStore.ACTION_PICK_IMAGES);
+                    p.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
+                    try { p.putExtra(MediaStore.EXTRA_PICK_IMAGES_MAX, MediaStore.getPickImagesMaxLimit()); } catch (Throwable t2) {}
+                    startActivityForResult(p, REQ_FILE);
+                    return;
+                } catch (Throwable t) {}
+            }
+            Intent i = new Intent(Intent.ACTION_GET_CONTENT);
+            i.addCategory(Intent.CATEGORY_OPENABLE);
+            i.setType("image/*");
+            i.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
+            startActivityForResult(Intent.createChooser(i, "选择图片"), REQ_FILE);
         } catch (Throwable t) { finishFileChoice(null); }
     }
 
@@ -2227,11 +2305,31 @@ public class MainActivity extends Activity {
     }
 
     static String lanIp() {
+        // Prefer the default network's IPv4 (the phone may have a secondary wlan1 / rmnet address).
+        try {
+            if (appCtx != null) {
+                android.net.ConnectivityManager cm = (android.net.ConnectivityManager) appCtx.getSystemService(android.content.Context.CONNECTIVITY_SERVICE);
+                if (cm != null) {
+                    android.net.Network n = cm.getActiveNetwork();
+                    if (n != null) {
+                        android.net.LinkProperties lp = cm.getLinkProperties(n);
+                        if (lp != null) {
+                            for (android.net.LinkAddress la : lp.getLinkAddresses()) {
+                                java.net.InetAddress a = la.getAddress();
+                                if (a instanceof java.net.Inet4Address && !a.isLoopbackAddress() && a.isSiteLocalAddress()) return a.getHostAddress();
+                            }
+                        }
+                    }
+                }
+            }
+        } catch (Throwable t) {}
         try {
             java.util.Enumeration<java.net.NetworkInterface> ifs = java.net.NetworkInterface.getNetworkInterfaces();
             while (ifs != null && ifs.hasMoreElements()) {
                 java.net.NetworkInterface ni = ifs.nextElement();
                 if (ni == null || !ni.isUp() || ni.isLoopback()) continue;
+                String nm = ni.getName();
+                if (nm != null && (nm.startsWith("rmnet") || nm.startsWith("tun") || nm.startsWith("dummy") || nm.startsWith("p2p"))) continue;
                 java.util.Enumeration<java.net.InetAddress> as = ni.getInetAddresses();
                 while (as.hasMoreElements()) {
                     java.net.InetAddress a = as.nextElement();
