@@ -77,6 +77,9 @@ public class MainActivity extends Activity {
     static final int REQ_RUNTIME_PERMS = 1005;
     static final String DESKTOP_USER_AGENT = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
     volatile boolean resumed = false;
+    volatile String accountCodeCache = null;
+    volatile long accountCodeFetchedAt = 0;
+    volatile boolean accountCodeFetching = false;
 
     WebView web;
     TextView status;
@@ -442,7 +445,7 @@ public class MainActivity extends Activity {
                 String h = url == null ? "" : url;
                 String lip = lanIp();
                 boolean enginePage = h.contains("127.0.0.1:" + PORT) || h.contains("localhost:" + PORT) || (lip != null && h.contains(lip + ":" + PORT));
-                if (enginePage) { checkAuthErrorAndReload(view); waitWebReadyAndHideShell(view, 0); if (pendingHomeCheck) { pendingHomeCheck = false; ensureHomePage(view); } }
+                if (enginePage) { refreshAccountCodeAsync(); checkAuthErrorAndReload(view); waitWebReadyAndHideShell(view, 0); if (pendingHomeCheck) { pendingHomeCheck = false; ensureHomePage(view); } }
             }
             @Override
             public void onReceivedHttpError(WebView view, WebResourceRequest request, android.webkit.WebResourceResponse errorResponse) {
@@ -636,6 +639,11 @@ public class MainActivity extends Activity {
             } }, "dsh-a11y-auto").start();
         } catch (Throwable t) {}
         maybeRequestRuntimePermissions();
+        try {
+            String ac = getSharedPreferences("dsh_mobile", MODE_PRIVATE).getString("account_code", null);
+            if (ac != null && !ac.isEmpty()) accountCodeCache = ac;
+        } catch (Throwable t) {}
+        refreshAccountCodeAsync();
     }
 
     /** Local ADB is the primary shell channel; Shizuku is only an optional fallback (other devices may lack it). */
@@ -1650,9 +1658,106 @@ public class MainActivity extends Activity {
         return null;
     }
 
+    public String getAccountCode() {
+        String c = accountCodeCache;
+        return c == null ? "" : c;
+    }
+
+    public void refreshAccountCodeAsync() {
+        try {
+            if (accountCodeFetching) return;
+            long now = System.currentTimeMillis();
+            if (accountCodeCache != null && now - accountCodeFetchedAt < 60000) return;
+            accountCodeFetching = true;
+            new Thread(new Runnable() { @Override public void run() {
+                try {
+                    String c = fetchAccountCodeBlocking();
+                    try { dlog("account identity " + (c != null ? "ready" : "unavailable")); } catch (Throwable t) {}
+                    if (c != null && !c.isEmpty()) {
+                        accountCodeCache = c;
+                        accountCodeFetchedAt = System.currentTimeMillis();
+                        try { getSharedPreferences("dsh_mobile", MODE_PRIVATE).edit().putString("account_code", c).apply(); } catch (Throwable t) {}
+                    }
+                } finally {
+                    accountCodeFetching = false;
+                }
+            } }, "dsh-account-code").start();
+        } catch (Throwable t) {}
+    }
+
+    /** Return a stable code for the logged-in account, fetching the account profile when needed. */
+    public String ensureAccountCodeBlocking() {
+        String c = accountCodeCache;
+        if (c != null && !c.isEmpty()) return c;
+        try {
+            c = fetchAccountCodeBlocking();
+            if (c != null && !c.isEmpty()) {
+                accountCodeCache = c;
+                accountCodeFetchedAt = System.currentTimeMillis();
+                try { getSharedPreferences("dsh_mobile", MODE_PRIVATE).edit().putString("account_code", c).apply(); } catch (Throwable t) {}
+            }
+        } catch (Throwable t) {}
+        return c == null ? "" : c;
+    }
+
+    String fetchAccountCodeBlocking() {
+        String token = readPlatformToken();
+        if (token == null || token.isEmpty()) return null;
+        java.net.HttpURLConnection c = null;
+        try {
+            c = (java.net.HttpURLConnection) new URL("https://platform.deepseek.com/auth-api/v0/users/current").openConnection();
+            c.setConnectTimeout(8000);
+            c.setReadTimeout(10000);
+            c.setInstanceFollowRedirects(false);
+            c.setRequestMethod("GET");
+            c.setRequestProperty("x-dsh-auth-token", token);
+            c.setRequestProperty("x-client-bundle-id", "");
+            c.setRequestProperty("x-client-platform", "web");
+            c.setRequestProperty("x-client-version", "0.3.0-rc.5");
+            c.setRequestProperty("x-client-locale", "zh_CN");
+            c.setRequestProperty("x-client-timezone-offset", String.valueOf(java.util.TimeZone.getDefault().getOffset(System.currentTimeMillis()) / 1000));
+            c.setRequestProperty("Accept", "application/json");
+            c.setRequestProperty("Accept-Encoding", "identity");
+            int status = c.getResponseCode();
+            if (status != 200) return null;
+            java.io.ByteArrayOutputStream bo = new java.io.ByteArrayOutputStream();
+            java.io.InputStream is = c.getInputStream();
+            byte[] buf = new byte[4096];
+            int n;
+            while ((n = is.read(buf)) > 0) bo.write(buf, 0, n);
+            is.close();
+            JSONObject obj = new JSONObject(bo.toString("UTF-8"));
+            if (obj.optInt("code", -1) != 0) return null;
+            JSONObject data = obj.optJSONObject("data");
+            if (data == null || data.optInt("biz_code", -1) != 0) return null;
+            JSONObject biz = data.optJSONObject("biz_data");
+            if (biz == null) return null;
+            String uid = biz.optString("id", "");
+            if (uid.isEmpty()) return null;
+            String hex = sha256Hex("dsh-mobile-interconnect-v1:" + uid);
+            if (hex == null || hex.length() < 32) return null;
+            return hex.substring(0, 32);
+        } catch (Throwable t) {
+            return null;
+        } finally {
+            if (c != null) try { c.disconnect(); } catch (Throwable t) {}
+        }
+    }
+
+    static String sha256Hex(String s) {
+        try {
+            java.security.MessageDigest md = java.security.MessageDigest.getInstance("SHA-256");
+            byte[] b = md.digest(s.getBytes(StandardCharsets.UTF_8));
+            StringBuilder sb = new StringBuilder(b.length * 2);
+            for (byte x : b) sb.append(String.format("%02x", x & 0xff));
+            return sb.toString();
+        } catch (Throwable t) { return null; }
+    }
+
     void fetchBalanceForSidebar() {
         if (balanceFetching) return;
         balanceFetching = true;
+        refreshAccountCodeAsync();
         new Thread(new Runnable() { @Override public void run() {
             try {
                 String token = readPlatformToken();

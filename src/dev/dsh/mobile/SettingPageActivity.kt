@@ -552,7 +552,13 @@ class SettingPageActivity : Activity() {
                     val host = MainActivity.lanIp()
                     if (host != null) lanUrl = lanUrl.replace("127.0.0.1", host).replace("localhost", host)
                 } catch (t: Throwable) {}
-                text("本机 DSH 地址（同一 WiFi 下，平板 / 电脑浏览器 / DSH Mobile 都能打开）：\n" + lanUrl)
+                var acctCode = MainActivity.current?.getAccountCode() ?: ""
+                if (acctCode.isEmpty()) MainActivity.current?.refreshAccountCodeAsync()
+                if (acctCode.isNotEmpty()) {
+                    lanUrl = lanUrl + (if (lanUrl.contains("?")) "&" else "?") + "dshAccount=" + acctCode
+                }
+                text("本机 DSH 地址（同一 WiFi 下可用；地址自带本机账号标识）：\n" + lanUrl
+                        + (if (acctCode.isEmpty()) "\n（账号标识还没读取好，请稍等再重新进入本页；没有账号标识的地址不能互联）" else "\n（对方必须是同一个 DeepSeek 账号，否则会被拒绝）"))
                 button("复制本机 DSH 地址") {
                     try {
                         val cm = getSystemService(CLIPBOARD_SERVICE) as android.content.ClipboardManager
@@ -570,24 +576,44 @@ class SettingPageActivity : Activity() {
                 }
             }
         }
-        row("打开其他设备的 DSH（局域网互联）", "粘贴对方地址，如 http://192.168.1.5:38471/?token=…") {
+        row("打开其他设备的 DSH（仅同账号，局域网互联）", "粘贴对方完整的本机 DSH 地址（含 dshAccount 账号标识）；不同账号会被拒绝") {
             val et = EditText(this)
             et.hint = "http://192.168.1.5:38471/?token=…"
             et.setSingleLine(true)
             AlertDialog.Builder(this).setTitle("打开其他设备的 DSH").setView(et)
                 .setNegativeButton("取消", null)
                 .setPositiveButton("打开") { _, _ ->
-                    val u = et.text.toString().trim()
-                    if (u.startsWith("http")) {
-                        try {
-                            MainActivity.current?.showWebPage(u)
-                            finish()
-                            try { SettingsActivity.current?.finish() } catch (t: Throwable) {}
-                        } catch (t: Throwable) { Toast.makeText(this, "打开失败：$t", Toast.LENGTH_SHORT).show() }
-                    } else Toast.makeText(this, "地址需以 http:// 开头", Toast.LENGTH_SHORT).show()
+                    val raw = et.text.toString().trim()
+                    val u = Regex("https?://\\S+").find(raw)?.value ?: raw
+                    if (!u.startsWith("http")) {
+                        Toast.makeText(this, "地址需以 http:// 开头", Toast.LENGTH_SHORT).show()
+                        return@setPositiveButton
+                    }
+                    val remoteCode = android.net.Uri.parse(u).getQueryParameter("dshAccount") ?: ""
+                    if (remoteCode.isEmpty()) {
+                        Toast.makeText(this, "这个地址没有同账号标识；请在对方设备使用本页的「复制本机 DSH 地址」或分享按钮", Toast.LENGTH_LONG).show()
+                        return@setPositiveButton
+                    }
+                    Toast.makeText(this, "正在校验 DeepSeek 账号…", Toast.LENGTH_SHORT).show()
+                    Thread {
+                        val localCode = MainActivity.current?.ensureAccountCodeBlocking() ?: ""
+                        runOnUiThread {
+                            when {
+                                localCode.isEmpty() -> Toast.makeText(this, "本机未登录 DeepSeek 账号，无法互联", Toast.LENGTH_LONG).show()
+                                localCode != remoteCode -> Toast.makeText(this, "两台设备不是同一个 DeepSeek 账号，不能互联", Toast.LENGTH_LONG).show()
+                                else -> {
+                                    try {
+                                        MainActivity.current?.showWebPage(u)
+                                        finish()
+                                        try { SettingsActivity.current?.finish() } catch (t: Throwable) {}
+                                    } catch (t: Throwable) { Toast.makeText(this, "打开失败：$t", Toast.LENGTH_SHORT).show() }
+                                }
+                            }
+                        }
+                    }.start()
                 }.show()
         }
-        text("提示：两台设备都开启「局域网访问」（同一 WiFi）后，可用蓝牙/微信把本机地址发给平板；平板安装 APK 在 Download/DSH-Mobile-1.0.0.apk。内嵌无线 ADB 优先，无需 Shizuku。")
+        text("提示：两台设备都开启「局域网访问」（同一 WiFi）后，复制/分享本机地址给对方。互联前会校验 DeepSeek 账号，只有同一账号的设备能打开；不同账号会被拒绝。内嵌无线 ADB 优先，无需 Shizuku。")
     }
 
     private fun aboutPage() {
