@@ -100,8 +100,14 @@ async function activeEntry(args) {
   const reg = readRegistry();
   const entry = reg.sessions[session];
   if (!entry) return { error: `ERROR: 当前对话 ${session} 还没有后台屏；先调用 vscreen_start。`, session };
-  if (!liveFresh(entry)) return { error: `ERROR: 当前对话 ${session} 的后台屏已停止（实时画面已过期）；请重新调用 vscreen_start。`, session, entry };
   return { session, entry, displayId: elementId(entry), port: null, reg };
+}
+async function runnerAlive(entry) {
+  if (!entry || !entry.dir) return false;
+  try {
+    const r = await run('ps -A -o ARGS 2>/dev/null | grep -F ' + q(entry.dir) + ' | grep -v grep | head -1', 8000);
+    return String(r.text || '').includes(entry.dir);
+  } catch { return false; }
 }
 function elementId(entry) {
   const n = Number(entry && entry.displayId);
@@ -192,7 +198,7 @@ async function handleCall(name, args) {
       if (!session) return { text: 'ERROR: 当前页面没有识别到对话会话（active-session 为空）；等页面加载完成后再试。', port: null };
       const reg = readRegistry();
       let entry = reg.sessions[session];
-      if (entry && liveFresh(entry)) {
+      if (entry && (liveFresh(entry) || await runnerAlive(entry))) {
         return { text: 'already running (session ' + session + '): display #' + elementId(entry) + ' live=' + entry.live, port: null };
       }
       if (entry && entry.dir) {
