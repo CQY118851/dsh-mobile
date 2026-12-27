@@ -5,7 +5,8 @@ import android.app.AlertDialog;
 import android.content.DialogInterface;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
-import android.graphics.Color;
+import android.graphics.Typeface;
+import android.graphics.drawable.GradientDrawable;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
@@ -16,7 +17,6 @@ import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.WindowInsets;
-import android.widget.Button;
 import android.widget.EditText;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
@@ -28,11 +28,19 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
 /**
- * Full-screen takeover view for the agent's background virtual display. It shows the same live JPEG
- * the runner streams for the chat mini-window and turns taps/swipes/keys/text into `input -d <id>`
- * commands through the DeviceBridge. Only opened when the user explicitly taps the mini-window.
+ * Full-screen takeover view for the agent's background virtual display, styled like the DSH /
+ * DeepSeek Harness light UI. It shows the same live JPEG the runner streams for the chat mini-window
+ * and turns taps/swipes/keys/text into `input -d <id>` commands through the DeviceBridge.
  */
 public class VscreenMirrorActivity extends Activity {
+    static final int C_BG = 0xFFFFFFFF;
+    static final int C_SURFACE = 0xFFF7F8FA;
+    static final int C_BORDER = 0xFFE8EAED;
+    static final int C_TEXT = 0xFF1F2328;
+    static final int C_MUTED = 0xFF8A8F98;
+    static final int C_BLUE = 0xFF4D6BFE;
+    static final int C_PILL = 0xFFF2F3F5;
+
     ImageView image;
     TextView info;
     Handler handler;
@@ -48,15 +56,18 @@ public class VscreenMirrorActivity extends Activity {
         return TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, v, getResources().getDisplayMetrics());
     }
 
-    View makeBtn(String label, View.OnClickListener l) {
-        Button b = new Button(this);
+    TextView pill(String label, boolean primary, View.OnClickListener l) {
+        TextView b = new TextView(this);
         b.setText(label);
-        b.setTextSize(11);
-        b.setTextColor(0xFFFFFFFF);
-        b.setAllCaps(false);
-        b.setPadding((int) dp(6), 0, (int) dp(6), 0);
-        b.setMinimumWidth(0);
-        b.setMinimumHeight(0);
+        b.setTextSize(12);
+        b.setTextColor(primary ? 0xFFFFFFFF : C_TEXT);
+        b.setTypeface(null, primary ? Typeface.BOLD : Typeface.NORMAL);
+        b.setGravity(Gravity.CENTER);
+        GradientDrawable bg = new GradientDrawable();
+        bg.setColor(primary ? C_BLUE : C_PILL);
+        bg.setCornerRadius(dp(18));
+        b.setBackground(bg);
+        b.setPadding((int) dp(13), (int) dp(8), (int) dp(13), (int) dp(8));
         b.setOnClickListener(l);
         return b;
     }
@@ -66,7 +77,7 @@ public class VscreenMirrorActivity extends Activity {
         super.onCreate(savedInstanceState);
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
-        root.setBackgroundColor(0xFF000000);
+        root.setBackgroundColor(C_BG);
         root.setOnApplyWindowInsetsListener(new View.OnApplyWindowInsetsListener() {
             @Override public WindowInsets onApplyWindowInsets(View v, WindowInsets in) {
                 android.graphics.Insets i = in.getInsets(WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout());
@@ -76,34 +87,88 @@ public class VscreenMirrorActivity extends Activity {
         });
         try {
             if (Build.VERSION.SDK_INT >= 30) {
+                getWindow().setStatusBarColor(C_BG);
+                getWindow().setNavigationBarColor(C_BG);
                 android.view.WindowInsetsController c = getWindow().getInsetsController();
-                if (c != null) c.setSystemBarsAppearance(0, android.view.WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS | android.view.WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS);
+                if (c != null) c.setSystemBarsAppearance(
+                        android.view.WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS | android.view.WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS,
+                        android.view.WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS | android.view.WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS);
             }
         } catch (Throwable t) {}
-        LinearLayout bar = new LinearLayout(this);
-        bar.setOrientation(LinearLayout.HORIZONTAL);
-        bar.setGravity(Gravity.CENTER_VERTICAL);
-        bar.setBackgroundColor(0xFF111111);
-        bar.setPadding((int) dp(6), (int) dp(4), (int) dp(6), (int) dp(4));
+
+        // Header row: title + primary "返回对话" pill.
+        LinearLayout top = new LinearLayout(this);
+        top.setOrientation(LinearLayout.HORIZONTAL);
+        top.setGravity(Gravity.CENTER_VERTICAL);
+        top.setBackgroundColor(C_BG);
+        top.setPadding((int) dp(16), (int) dp(10), (int) dp(16), (int) dp(6));
+        TextView dot = new TextView(this);
+        dot.setText("●");
+        dot.setTextColor(C_BLUE);
+        dot.setTextSize(12);
+        top.addView(dot);
         TextView title = new TextView(this);
-        title.setText("后台屏接管");
-        title.setTextColor(0xFFFFFFFF);
-        title.setTextSize(14);
-        bar.addView(title, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        bar.addView(makeBtn("文字", new View.OnClickListener() { @Override public void onClick(View v) { showTextDialog(); } }));
-        bar.addView(makeBtn("返回键", new View.OnClickListener() { @Override public void onClick(View v) { sendKey("KEYCODE_BACK"); } }));
-        bar.addView(makeBtn("主页", new View.OnClickListener() { @Override public void onClick(View v) { sendKey("KEYCODE_HOME"); } }));
-        bar.addView(makeBtn("返回对话", new View.OnClickListener() { @Override public void onClick(View v) { finish(); } }));
-        root.addView(bar, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        title.setText("后台屏");
+        title.setTextColor(C_TEXT);
+        title.setTextSize(17);
+        title.setTypeface(null, Typeface.BOLD);
+        LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        tlp.leftMargin = (int) dp(6);
+        top.addView(title, tlp);
+        TextView sub = new TextView(this);
+        sub.setText("DSH Mobile · 实时接管");
+        sub.setTextColor(C_MUTED);
+        sub.setTextSize(11);
+        LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        slp.leftMargin = (int) dp(8);
+        top.addView(sub, slp);
+        top.addView(pill("返回对话", true, new View.OnClickListener() { @Override public void onClick(View v) { finish(); } }));
+        root.addView(top, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        // Action pills row.
+        LinearLayout actions = new LinearLayout(this);
+        actions.setOrientation(LinearLayout.HORIZONTAL);
+        actions.setGravity(Gravity.CENTER_VERTICAL);
+        actions.setBackgroundColor(C_BG);
+        actions.setPadding((int) dp(16), (int) dp(2), (int) dp(16), (int) dp(8));
+        actions.addView(pill("文字输入", false, new View.OnClickListener() { @Override public void onClick(View v) { showTextDialog(); } }));
+        TextView gap1 = new TextView(this); gap1.setLayoutParams(new LinearLayout.LayoutParams((int) dp(8), 1)); actions.addView(gap1);
+        actions.addView(pill("返回键", false, new View.OnClickListener() { @Override public void onClick(View v) { sendKey("KEYCODE_BACK"); } }));
+        TextView gap2 = new TextView(this); gap2.setLayoutParams(new LinearLayout.LayoutParams((int) dp(8), 1)); actions.addView(gap2);
+        actions.addView(pill("主页", false, new View.OnClickListener() { @Override public void onClick(View v) { sendKey("KEYCODE_HOME"); } }));
+        root.addView(actions, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        // Preview card on the DSH light-gray canvas.
+        LinearLayout body = new LinearLayout(this);
+        body.setOrientation(LinearLayout.VERTICAL);
+        body.setBackgroundColor(C_SURFACE);
+        body.setPadding((int) dp(16), (int) dp(12), (int) dp(16), (int) dp(12));
+        LinearLayout card = new LinearLayout(this);
+        card.setOrientation(LinearLayout.VERTICAL);
+        GradientDrawable cardBg = new GradientDrawable();
+        cardBg.setColor(C_BG);
+        cardBg.setCornerRadius(dp(18));
+        cardBg.setStroke(Math.max(1, (int) dp(1)), C_BORDER);
+        card.setBackground(cardBg);
+        card.setElevation(dp(1));
+        card.setPadding((int) dp(6), (int) dp(6), (int) dp(6), (int) dp(6));
         image = new ImageView(this);
         image.setScaleType(ImageView.ScaleType.FIT_CENTER);
-        image.setBackgroundColor(0xFF000000);
-        root.addView(image, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+        GradientDrawable imgBg = new GradientDrawable();
+        imgBg.setColor(C_SURFACE);
+        imgBg.setCornerRadius(dp(13));
+        image.setBackground(imgBg);
+        image.setClipToOutline(true);
+        card.addView(image, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        body.addView(card, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+        root.addView(body, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+
         info = new TextView(this);
-        info.setTextColor(0xFFAAAAAA);
+        info.setTextColor(C_MUTED);
         info.setTextSize(11);
         info.setText("等待后台屏画面…");
-        info.setPadding((int) dp(8), (int) dp(4), (int) dp(8), (int) dp(4));
+        info.setBackgroundColor(C_BG);
+        info.setPadding((int) dp(16), (int) dp(8), (int) dp(16), (int) dp(10));
         root.addView(info, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         setContentView(root);
         image.setOnTouchListener(new View.OnTouchListener() {
@@ -226,7 +291,7 @@ public class VscreenMirrorActivity extends Activity {
                         }
                     }
                 }
-                if (displayId >= 0 && fresh) info.setText("显示 #" + displayId + " · 点击=触摸 · 滑动=拖动 · 点上方按钮可输入/导航 · 返回对话不停止后台屏");
+                if (displayId >= 0 && fresh) info.setText("显示 #" + displayId + " · 点按=触摸 · 滑动=拖动 · 返回对话不停止后台屏");
                 else info.setText("后台屏未运行或已停止");
             } catch (Throwable t) {}
             try { handler.postDelayed(this, 300); } catch (Throwable t) {}

@@ -65,6 +65,7 @@ Android 10+ 的 W^X 限制不允许 App 执行私有数据目录（`files/`）�
 - 默认数字助理：实现 `DshVoiceInteractionService` / `DshVoiceSessionService` / `DshRecognitionService`（manifest 声明 `BIND_VOICE_INTERACTION` 与 `android.service.voice.VoiceInteractionService`，`res/xml/voice_interaction_service.xml` 声明 session/recognition service），可被系统选为默认数字助理；助理手势打开 DSH Mobile 主界面（`startVoiceActivity`），同时 MainActivity 接受 `android.intent.action.ASSIST`。
 - 后台屏输入法：`DshImeService` 是无键盘界面的极简 InputMethodService（默认不被设为输入法）。后台虚拟屏操作需要输入时临时 `ime set dev.dsh.mobile/.DshImeService`，避免系统键盘弹到用户主屏，操作后切回原输入法；文本仍通过 `input -d <display> text` 注入。
 - 后台屏直播与接管：`VirtualScreenRunner` 每 ~0.7s 抓一帧、每 ~1.2s 把 480px 宽 JPEG 写到 App 外部文件 `vscreen-live.jpg` 和 `vscreen-meta.txt`；MainActivity 在对话界面右上角悬浮“后台屏 · 点此接管”小窗（后台屏未运行时隐藏），点开 `VscreenMirrorActivity` 可看大画面并用触摸/滑动/返回键/主页/文字输入接管（输入映射到 `input -d <id>`）。
+- 视觉统一：所有自绘原生界面（设置页、后台屏小窗、接管页）采用 DSH/DeepSeek Harness 官方风格——白底、浅灰卡片、#E8EAED 发丝边、16–22dp 圆角、#4D6BFE 强调色、胶囊按钮、浅色状态栏。
 
 ## 备注
 
