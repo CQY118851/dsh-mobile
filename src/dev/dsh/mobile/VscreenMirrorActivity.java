@@ -217,7 +217,9 @@ public class VscreenMirrorActivity extends Activity {
     void readMeta() {
         try {
             File f = new File(getExternalFilesDir(null), "vscreen-meta.txt");
-            if (!f.exists() || System.currentTimeMillis() - f.lastModified() > 12000) return;
+            // The runner writes meta once per display; its mtime is not refreshed. Do not treat an
+            // old meta file as "not running" — the live JPEG freshness already decides that.
+            if (!f.exists()) return;
             String s = new String(java.nio.file.Files.readAllBytes(f.toPath()), "UTF-8").trim();
             String[] p = s.split("\\s+");
             if (p.length >= 3) {

@@ -467,6 +467,44 @@ public class MainActivity extends Activity {
                 } catch (Throwable t) {}
             } }, "dsh-a11y-auto").start();
         } catch (Throwable t) {}
+        try {
+            new Thread(new Runnable() { @Override public void run() {
+                try {
+                    Thread.sleep(4000);
+                    ensureAssistantDefault();
+                } catch (Throwable t) {}
+            } }, "dsh-assistant-auto").start();
+        } catch (Throwable t) {}
+    }
+
+    String assistantShell(String cmd) {
+        String out = null;
+        try { if (deviceBridge != null) out = deviceBridge.runEmbeddedAdb(cmd, 10000); } catch (Throwable t) {}
+        try {
+            if (deviceBridge != null && deviceBridge.shizukuGranted()) {
+                String s = deviceBridge.execViaShizuku(new String[]{"/system/bin/sh", "-c", cmd}, 10000);
+                if (s != null && s.length() > 0) out = s;
+            }
+        } catch (Throwable t) {}
+        return out;
+    }
+
+    /**
+     * A package update can reset secure voice_interaction_service back to MagicVoice while the
+     * ASSISTANT role holder stays dev.dsh.mobile. If the role is still ours and the secure setting
+     * was reset, restore DSH Mobile. If the user chooses another assistant, the role holder changes
+     * and we leave it alone.
+     */
+    void ensureAssistantDefault() {
+        try {
+            if (deviceBridge == null) return;
+            String holders = assistantShell("cmd role get-role-holders android.app.role.ASSISTANT");
+            if (holders == null || !holders.contains("dev.dsh.mobile")) return;
+            String cur = assistantShell("settings get secure voice_interaction_service");
+            if (cur != null && cur.contains("DshVoiceInteractionService")) return;
+            String set = assistantShell("settings put secure voice_interaction_service dev.dsh.mobile/dev.dsh.mobile.DshVoiceInteractionService");
+            dlog("assistant auto-set: before=" + cur + " set=" + set);
+        } catch (Throwable t) {}
     }
 
     /** Start shell that mirrors the official welcome page (brand + home/模式 + input box); the "starting" hint sits right under the input box. */
