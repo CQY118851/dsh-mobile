@@ -2875,10 +2875,15 @@ public class MainActivity extends Activity {
         try {
             if (!f.exists()) return null;
             FileInputStream in = new FileInputStream(f);
-            byte[] b = new byte[(int) Math.min(f.length(), 65536)];
-            int n = in.read(b);
+            java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
+            byte[] b = new byte[4096];
+            int n;
+            while ((n = in.read(b)) > 0) {
+                out.write(b, 0, n);
+                if (out.size() >= 65536) break;
+            }
             in.close();
-            return new String(b, 0, Math.max(n, 0), StandardCharsets.UTF_8).trim();
+            return new String(out.toByteArray(), StandardCharsets.UTF_8).trim();
         } catch (Throwable t) { return null; }
     }
 
