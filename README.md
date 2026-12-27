@@ -64,6 +64,7 @@ Android 10+ 的 W^X 限制不允许 App 执行私有数据目录（`files/`）�
 - 自改造端口：`self-bridge` 在 127.0.0.1:38473 提供本机 HTTP + MCP（`mcp__self__self_info/self_exec/self_read/self_write/self_list/self_restart_engine`），可用 App uid 的 bash 随时改配置、改源码、改引擎、构建并安装自己；`node ~/self.mjs ...` 为命令行客户端。
 - 本地视觉工具：APK 内嵌 llama.cpp mtmd 运行时，`mcp__vision__analyze_image` / `mcp__vision__vision_status` 使用设备本地的 `MiniCPM-V 4.7 1B Q4_K_M` + mmproj 做截图理解/OCR（模型文件约 1.78 GB，放在 `files/models/`，不在 APK 内；**只有调用时才加载，进程结束即释放，不做常驻**；CPU 推理较慢，按需调用，源码见 `vision-mcp/`）。
 - 断网保护小智能体：`EngineService` 启动极轻量的 `offline-agent/index.mjs`（不加载 1B 模型），每 60 秒检查网络、在线每 5 分钟及检测到断网时立即快照最新会话文件、未提交 Git diff/未跟踪小文件和最近修改文件，保存在 `$DSH_HOME/offline-agent/checkpoints/`，最新恢复摘要为 `offline-agent/latest.md`；源码见 `offline-agent/`。
+- 侧栏实时余额：注入 WebView 后在左侧栏账号头像行右侧显示一个余额小徽标（`¥充值+赠金`，每 30 秒刷新；侧栏打开/页面可见时刷新），不改变官方账号菜单点击；原生代码读取本机已登录凭据后调用 DeepSeek Platform 的 `get_user_summary`，未登录或 token 失效时自动隐藏。
 - 数字助理服务：保留 `DshVoiceInteractionService` / `DshVoiceSessionService` / `DshRecognitionService`（manifest 声明 `BIND_VOICE_INTERACTION` 与 `android.service.voice.VoiceInteractionService`，`res/xml/voice_interaction_service.xml` 声明 session/recognition service），但**当前系统默认助理是 YOYO（MagicVoice）**；DSH Mobile 不再自动申请 ASSISTANT role，也不会改 `voice_interaction_service`/`assistant`。
 - 后台屏输入法：`DshImeService` 是无键盘界面的极简 InputMethodService（默认不被设为输入法）。后台虚拟屏操作需要输入时临时 `ime set dev.dsh.mobile/.DshImeService`，避免系统键盘弹到用户主屏，操作后切回原输入法；文本仍通过 `input -d <display> text` 注入。
 - 后台屏直播与接管：`VirtualScreenRunner` 每 ~0.7s 抓一帧、每 ~1.2s 把 480px 宽 JPEG 写到 App 外部文件 `vscreen-live.jpg` 和 `vscreen-meta.txt`；MainActivity 在对话界面悬浮一个 92dp 宽的白卡小窗（可拖动，位置存 SharedPreferences `bg_right`/`bg_top`，后台屏未运行时隐藏），点按 `VscreenMirrorActivity` 可看大画面并用触摸/滑动/返回键/主页/文字输入接管（输入映射到 `input -d <id>`）。
@@ -83,6 +84,7 @@ Android 10+ 的 W^X 限制不允许 App 执行私有数据目录（`files/`）�
 - 定版前代码审查修复：默认 Shell 全链路改为**本地 ADB 优先**（Shizuku 仅回退，移除 `/shell` 自动弹 Shizuku 授权；ADB 客户端先试缓存端口，不再每条命令等 mDNS 2.5 秒）；数字助理改回 YOYO 并删除自动抢 role/voice 的线程；删除启动 15 秒后若 GitHub 不可达就自动打开 VPN 并盲点主屏的逻辑；DeviceBridge 改为进程级共享单例；引擎重启/修复现在会真正杀掉由 EngineService 启动的引擎并加看门狗互斥；禁用自动备份（`allowBackup=false`）、非调试包关闭 WebView 远程调试并移除混合内容放行；API 35+ 才加系统栏 padding（修复旧系统重复留白）；设置子页支持预测性返回。
 - 新增本地视觉工具：APK 内嵌 llama.cpp mtmd 运行时与模型分发的 `mcp__vision__*`；使用 `MiniCPM-V 4.7 1B`（ModelScope 官方 GGUF，约 0.67GB）与 `mmproj-model-f16.gguf`（约 1.11GB），模型位于 `files/models/`；`vision_status` 可检查就绪状态。模型下载与运行时文件清单见 `vision-mcp/README.md`。
 - 新增极轻量断网保护守护：不加载大模型、不占明显资源；网络突然断开时自动将有价值的会话/代码快照落盘，最新摘要在 `offline-agent/latest.md`，便于断网后继续工作。
+- 新增左侧栏实时余额徽标：在账号头像同行右侧显示充值+赠金合计，每 30 秒更新一次，点击仍进账号菜单；原生读取平台余额接口，避免每次点开设置查看。
 - 终端工具链落地：APK 内置 Termux bash 5.2 / git 2.98 / less，`files/bin` 符号链接 + `GIT_*` 环境；环境面板不再报 `git not found`，Agent 的 bash 工具恢复可用。
 - 引擎补丁固化到 `engine-patches/`：会话尚未创建时的图片上传自动建会话、attachment 硬链接失败回退复制 + 目录 fsync 容错、flock 纯 JS、会话 JSONL 链接失败回退 rename。
 - 修正 README 与仓库实际结构不一致之处（Kotlin 文件名、目录布局、原生库清单）。

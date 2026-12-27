@@ -100,6 +100,7 @@ public class MainActivity extends Activity {
     String loginPageUrl;
     String loginQrUrl;
     volatile boolean engineStopping = false;
+    volatile boolean balanceFetching = false;
     volatile boolean pendingHomeCheck = false;
     volatile int myDisplayId = 0;
     LinearLayout toolsBar;
@@ -353,6 +354,7 @@ public class MainActivity extends Activity {
                 injectRightTools(view);
                 injectAutoSidebar(view);
                 applyThinkExpand(view);
+                injectBalanceBadge(view);
                 String h = url == null ? "" : url;
                 String lip = lanIp();
                 boolean enginePage = h.contains("127.0.0.1:" + PORT) || h.contains("localhost:" + PORT) || (lip != null && h.contains(lip + ":" + PORT));
@@ -1386,6 +1388,171 @@ public class MainActivity extends Activity {
         public void openModePicker() {
             runOnUiThread(new Runnable() { @Override public void run() { try { showModePicker(); } catch (Throwable t) {} } });
         }
+        @JavascriptInterface
+        public void refreshBalance() {
+            fetchBalanceForSidebar();
+        }
+    }
+
+    String readPlatformToken() {
+        try {
+            String s = readText(new File(filesDir, "dsh-home/.credentials.yaml"));
+            if (s == null) return null;
+            String[] lines = s.split("\r?\n", -1);
+            boolean in = false;
+            for (String line : lines) {
+                if (!in) {
+                    if (line.trim().equals("deepseek-account-platform/default:")) in = true;
+                    continue;
+                }
+                if (line.length() > 0 && line.charAt(0) != ' ' && line.charAt(0) != '\t') break;
+                if (line.startsWith("  ") && !line.startsWith("    ") && !line.trim().isEmpty()) break;
+                String t = line.trim();
+                if (t.startsWith("token:")) {
+                    String v = t.substring(6).trim();
+                    if (v.length() >= 2) {
+                        char a = v.charAt(0);
+                        char b = v.charAt(v.length() - 1);
+                        if ((a == '\'' && b == '\'') || (a == '"' && b == '"')) v = v.substring(1, v.length() - 1);
+                    }
+                    return v.isEmpty() ? null : v;
+                }
+            }
+        } catch (Throwable t) {}
+        return null;
+    }
+
+    void fetchBalanceForSidebar() {
+        if (balanceFetching) return;
+        balanceFetching = true;
+        new Thread(new Runnable() { @Override public void run() {
+            try {
+                String token = readPlatformToken();
+                if (token == null) { postBalanceToWeb("{\"ok\":false,\"signedOut\":true}"); return; }
+                java.net.HttpURLConnection c = null;
+                try {
+                    c = (java.net.HttpURLConnection) new java.net.URL("https://platform.deepseek.com/api/v0/users/get_user_summary").openConnection();
+                    c.setConnectTimeout(8000);
+                    c.setReadTimeout(10000);
+                    c.setInstanceFollowRedirects(false);
+                    c.setRequestMethod("GET");
+                    c.setRequestProperty("x-dsh-auth-token", token);
+                    c.setRequestProperty("x-client-bundle-id", "");
+                    c.setRequestProperty("x-client-platform", "web");
+                    c.setRequestProperty("x-client-version", "0.3.0-rc.5");
+                    c.setRequestProperty("x-client-locale", "zh_CN");
+                    c.setRequestProperty("x-client-timezone-offset", String.valueOf(java.util.TimeZone.getDefault().getOffset(System.currentTimeMillis()) / 1000));
+                    c.setRequestProperty("Accept", "application/json");
+                    c.setRequestProperty("Accept-Encoding", "identity");
+                    int code = c.getResponseCode();
+                    if (code == 401) { postBalanceToWeb("{\"ok\":false,\"signedOut\":true}"); return; }
+                    if (code != 200) { postBalanceToWeb("{\"ok\":false}"); return; }
+                    java.io.ByteArrayOutputStream bo = new java.io.ByteArrayOutputStream();
+                    java.io.InputStream is = c.getInputStream();
+                    byte[] buf = new byte[4096];
+                    int n;
+                    while ((n = is.read(buf)) > 0) bo.write(buf, 0, n);
+                    is.close();
+                    JSONObject obj = new JSONObject(bo.toString("UTF-8"));
+                    JSONObject data = obj.optJSONObject("data");
+                    if (obj.optInt("code", -1) != 0 || data == null || data.optInt("biz_code", -1) != 0) { postBalanceToWeb("{\"ok\":false}"); return; }
+                    JSONObject biz = data.optJSONObject("biz_data");
+                    if (biz == null) { postBalanceToWeb("{\"ok\":false}"); return; }
+                    JSONArray normal = biz.optJSONArray("normal_wallets");
+                    JSONArray bonus = biz.optJSONArray("bonus_wallets");
+                    java.math.BigDecimal nCny = java.math.BigDecimal.ZERO;
+                    java.math.BigDecimal bCny = java.math.BigDecimal.ZERO;
+                    java.math.BigDecimal nUsd = java.math.BigDecimal.ZERO;
+                    java.math.BigDecimal bUsd = java.math.BigDecimal.ZERO;
+                    boolean hasCny = false;
+                    boolean hasUsd = false;
+                    for (int pass = 0; pass < 2; pass++) {
+                        JSONArray arr = pass == 0 ? normal : bonus;
+                        if (arr == null) continue;
+                        for (int i = 0; i < arr.length(); i++) {
+                            JSONObject w = arr.optJSONObject(i);
+                            if (w == null) continue;
+                            String cur = w.optString("currency");
+                            java.math.BigDecimal bal;
+                            try { bal = new java.math.BigDecimal(w.optString("balance", "0")); } catch (Throwable t) { continue; }
+                            if ("CNY".equals(cur)) {
+                                hasCny = true;
+                                if (pass == 0) nCny = nCny.add(bal); else bCny = bCny.add(bal);
+                            } else if ("USD".equals(cur)) {
+                                hasUsd = true;
+                                if (pass == 0) nUsd = nUsd.add(bal); else bUsd = bUsd.add(bal);
+                            }
+                        }
+                    }
+                    String symbol;
+                    java.math.BigDecimal normalTotal;
+                    java.math.BigDecimal bonusTotal;
+                    if (hasCny) { symbol = "¥"; normalTotal = nCny; bonusTotal = bCny; }
+                    else if (hasUsd) { symbol = "$"; normalTotal = nUsd; bonusTotal = bUsd; }
+                    else { postBalanceToWeb("{\"ok\":false}"); return; }
+                    java.math.BigDecimal total = normalTotal.add(bonusTotal);
+                    String amount = total.setScale(2, java.math.RoundingMode.HALF_UP).toPlainString();
+                    String title = "账号余额：充值 " + symbol + normalTotal.setScale(2, java.math.RoundingMode.HALF_UP).toPlainString()
+                            + " + 赠金 " + symbol + bonusTotal.setScale(2, java.math.RoundingMode.HALF_UP).toPlainString();
+                    JSONObject out = new JSONObject();
+                    out.put("ok", true);
+                    out.put("text", symbol + amount);
+                    out.put("title", title);
+                    postBalanceToWeb(out.toString());
+                } finally {
+                    if (c != null) try { c.disconnect(); } catch (Throwable t) {}
+                }
+            } catch (Throwable t) {
+                postBalanceToWeb("{\"ok\":false}");
+            } finally {
+                balanceFetching = false;
+            }
+        } }, "dsh-balance").start();
+    }
+
+    void postBalanceToWeb(final String json) {
+        try {
+            runOnUiThread(new Runnable() { @Override public void run() {
+                try {
+                    if (web != null) web.evaluateJavascript("window.__dshMobileSetBalance && window.__dshMobileSetBalance(" + json + ")", null);
+                } catch (Throwable t) {}
+            }});
+        } catch (Throwable t) {}
+    }
+
+    /** Add a small balance chip opposite the sidebar account avatar; refreshed by native thread. */
+    void injectBalanceBadge(WebView v) {
+        if (v == null) return;
+        String js = "(function(){"
+                + "if(window.__dshMobileBalanceTimer){clearInterval(window.__dshMobileBalanceTimer);window.__dshMobileBalanceTimer=null;}"
+                + "if(window.__dshMobileBalanceVis){document.removeEventListener('visibilitychange',window.__dshMobileBalanceVis);window.__dshMobileBalanceVis=null;}"
+                + "function findAccountButton(){"
+                + "var btns=document.querySelectorAll('button[aria-haspopup=menu]');"
+                + "for(var i=0;i<btns.length;i++){var b=btns[i];if(b.getAttribute('data-signed-out')!=='false')continue;if(b.getAttribute('data-collapsed')==='true')continue;var r=b.getBoundingClientRect();if(r.width<90||r.height<20||r.right<=0||r.left>=window.innerWidth||r.bottom<=0||r.top>=window.innerHeight)continue;var s=getComputedStyle(b);if(s.visibility==='hidden'||s.display==='none')continue;return b;}return null;}"
+                + "function ensure(){"
+                + "var btn=findAccountButton();var el=document.getElementById('dsh-mobile-balance');"
+                + "if(!btn){if(el)el.style.display='none';return null;}"
+                + "var host=btn.parentElement;if(!host)return null;"
+                + "if(getComputedStyle(host).position==='static')host.style.position='relative';"
+                + "if(!el){el=document.createElement('span');el.id='dsh-mobile-balance';el.setAttribute('aria-label','账号余额');el.style.cssText='position:absolute;right:8px;top:50%;transform:translateY(-50%);font-size:12px;font-weight:600;line-height:18px;padding:2px 8px;border-radius:999px;white-space:nowrap;pointer-events:none;z-index:3;font-variant-numeric:tabular-nums;color:var(--dsw-alias-brand-primary,#4D6BFE);background:var(--dsw-alias-interactive-bg-hover,#F0F5FF);border:1px solid var(--dsw-alias-border-l2-darkmode-thin,#DDE7FF);max-width:120px;overflow:hidden;text-overflow:ellipsis;';}"
+                + "if(el.parentElement!==host)host.appendChild(el);"
+                + "var d=window.__dshMobileBalanceData;"
+                + "if(d&&d.ok){el.textContent=d.text||'';el.title=d.title||'';el.style.display='inline-flex';}else{el.style.display='none';}"
+                + "return btn;}"
+                + "function tick(){"
+                + "var btn=ensure();var vis=!!btn;"
+                + "if(vis&&!window.__dshMobileBalanceVisible){window.__dshMobileBalanceLast=0;}"
+                + "window.__dshMobileBalanceVisible=vis;"
+                + "if(vis&&document.visibilityState==='visible'){"
+                + "var now=Date.now();if(now-(window.__dshMobileBalanceLast||0)>30000){window.__dshMobileBalanceLast=now;try{if(window.DSHMobile&&window.DSHMobile.refreshBalance)window.DSHMobile.refreshBalance();}catch(e){}}"
+                + "}"
+                + "}"
+                + "window.__dshMobileSetBalance=function(data){window.__dshMobileBalanceData=data;ensure();};"
+                + "var onVis=function(){if(document.visibilityState==='visible'){window.__dshMobileBalanceLast=0;tick();}};"
+                + "window.__dshMobileBalanceVis=onVis;document.addEventListener('visibilitychange',onVis);"
+                + "tick();window.__dshMobileBalanceTimer=setInterval(tick,2000);"
+                + "})();";
+        try { v.evaluateJavascript(js, null); } catch (Throwable t) {}
     }
 
     /** Native settings panel (phone permissions, Shizuku, battery, status, prompt, log, restart, update, about). */
