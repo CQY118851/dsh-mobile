@@ -100,6 +100,11 @@ async function activeEntry(args) {
   const reg = readRegistry();
   const entry = reg.sessions[session];
   if (!entry) return { error: `ERROR: 当前对话 ${session} 还没有后台屏；先调用 vscreen_start。`, session };
+  if (!(await runnerAlive(entry))) {
+    delete reg.sessions[session];
+    writeRegistry(reg);
+    return { error: `ERROR: 当前对话 ${session} 的后台屏进程已停止，已清理；请重新调用 vscreen_start。`, session };
+  }
   return { session, entry, displayId: elementId(entry), port: null, reg };
 }
 async function runnerAlive(entry) {

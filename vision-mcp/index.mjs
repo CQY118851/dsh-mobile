@@ -14,6 +14,7 @@ const MMPROJ = process.env.DSH_VISION_MMPROJ || path.join(DATA, 'models', 'mmpro
 const BIN_CANDIDATES = [
   process.env.DSH_VISION_BIN,
   NATIVE ? path.join(NATIVE, 'libllama_mtmd_cli.so') : '',
+  path.join(DATA, 'bin', 'llama-mtmd-cli'),
   path.join(HOME, 'bin', 'llama-mtmd-cli'),
 ].filter(Boolean)
 const BIN = BIN_CANDIDATES.find(p => { try { return fs.existsSync(p) } catch { return false } }) || BIN_CANDIDATES[0] || ''
