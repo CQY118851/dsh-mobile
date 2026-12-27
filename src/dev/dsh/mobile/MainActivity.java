@@ -114,6 +114,8 @@ public class MainActivity extends Activity {
     int autoRestarts = 0;
     long lastBackPress = 0;
     long lastAuthReload = 0;
+    volatile boolean authRetryScheduled = false;
+    volatile int authRetryCount = 0;
     View bgPreviewPanel;
     ImageView bgPreviewImage;
     Handler bgPreviewHandler;
@@ -436,6 +438,18 @@ public class MainActivity extends Activity {
                 String lip = lanIp();
                 boolean enginePage = h.contains("127.0.0.1:" + PORT) || h.contains("localhost:" + PORT) || (lip != null && h.contains(lip + ":" + PORT));
                 if (enginePage) { checkAuthErrorAndReload(view); waitWebReadyAndHideShell(view, 0); if (pendingHomeCheck) { pendingHomeCheck = false; ensureHomePage(view); } }
+            }
+            @Override
+            public void onReceivedHttpError(WebView view, WebResourceRequest request, android.webkit.WebResourceResponse errorResponse) {
+                try {
+                    if (errorResponse == null || errorResponse.getStatusCode() != 401 || request == null) return;
+                    Uri u = request.getUrl();
+                    String h = u == null ? null : u.getHost();
+                    String lip = lanIp();
+                    if (h != null && ("127.0.0.1".equals(h) || "localhost".equals(h) || (lip != null && lip.equals(h)))) {
+                        handleAuthErrorPage(view);
+                    }
+                } catch (Throwable t) {}
             }
             @Override
             public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
@@ -798,19 +812,58 @@ public class MainActivity extends Activity {
             v.evaluateJavascript("(function(){try{var t=(document.body&&document.body.innerText)||'';return t.indexOf('dsh web authentication required')>=0?'1':'0';}catch(e){return '0';}})()", new ValueCallback<String>() {
                 @Override public void onReceiveValue(String val) {
                     if (val != null && val.contains("1")) {
-                        String eu = readText(new File(filesDir, "engine-url.txt"));
-                        if (eu != null && eu.startsWith("http")) {
-                            long now = System.currentTimeMillis();
-                            if (now - lastAuthReload > 4000) {
-                                lastAuthReload = now;
-                                dlog("auth error page -> reload " + eu);
-                                try { v.loadUrl(eu.trim()); } catch (Throwable t) {}
-                            }
-                        }
+                        handleAuthErrorPage(v);
+                    } else {
+                        authRetryCount = 0;
                     }
                 }
             });
         } catch (Throwable t) {}
+    }
+
+    void handleAuthErrorPage(final WebView v) {
+        if (v == null || v != web) return;
+        long now = System.currentTimeMillis();
+        if (now - lastAuthReload > 2000) {
+            lastAuthReload = now;
+            String eu = latestEngineUrl();
+            if (eu != null) {
+                dlog("auth error page -> reload " + eu);
+                try { v.loadUrl(eu.trim()); } catch (Throwable t) {}
+            }
+        }
+        if (!authRetryScheduled && authRetryCount < 30) {
+            authRetryScheduled = true;
+            authRetryCount++;
+            new Handler(Looper.getMainLooper()).postDelayed(new Runnable() {
+                @Override public void run() {
+                    authRetryScheduled = false;
+                    if (v == web) checkAuthErrorAndReload(v);
+                }
+            }, 2000);
+        }
+    }
+
+    /** Current engine URL: prefer engine.log when it is newer than the saved engine-url.txt. */
+    String latestEngineUrl() {
+        try {
+            File uf = new File(filesDir, "engine-url.txt");
+            String fromFile = readText(uf);
+            if (fromFile != null) fromFile = fromFile.trim();
+            String fromLog = null;
+            File lf = logFile(this);
+            String lt = tail(lf, 400);
+            if (lt != null) {
+                Matcher m = Pattern.compile("dsh web: (http://\\S+)").matcher(lt);
+                while (m.find()) fromLog = m.group(1);
+                if (fromLog != null) fromLog = fromLog.trim();
+            }
+            boolean logFresh = fromLog != null && (!uf.exists() || lf.lastModified() >= uf.lastModified());
+            if (logFresh) return fromLog;
+            if (fromFile != null && fromFile.startsWith("http://") && fromFile.contains(":" + PORT + "/")) return fromFile;
+            if (fromLog != null && fromLog.startsWith("http://") && fromLog.contains(":" + PORT + "/")) return fromLog;
+        } catch (Throwable t) {}
+        return null;
     }
 
     /** Keep the start shell until the official UI is actually rendered (not its "Loading plugins..." page). */
