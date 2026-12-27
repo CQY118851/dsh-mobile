@@ -116,18 +116,22 @@ public class MainActivity extends Activity {
         try { appendLine(new File(getExternalFilesDir(null), "webview-debug.log"), s); } catch (Throwable t) {}
     }
 
-    /** Small DSH-style preview card of the agent's background virtual display; tap to take over. */
+    /** Small draggable DSH-style preview of the agent's background virtual display; tap to take over. */
     void setupBgPreview(FrameLayout root, float dens) {
         try {
-            LinearLayout panel = new LinearLayout(this);
+            final int panelW = (int) (92 * dens);
+            final int panelH = (int) (170 * dens);
+            final int imageH = (int) (132 * dens);
+            final LinearLayout panel = new LinearLayout(this);
             panel.setOrientation(LinearLayout.VERTICAL);
             android.graphics.drawable.GradientDrawable bg = new android.graphics.drawable.GradientDrawable();
             bg.setColor(0xFFFFFFFF);
-            bg.setCornerRadius(16 * dens);
+            bg.setCornerRadius(14 * dens);
             bg.setStroke(Math.max(1, (int) dens), 0xFFE8EAED);
             panel.setBackground(bg);
-            panel.setElevation(6 * dens);
-            panel.setPadding((int) (6 * dens), (int) (6 * dens), (int) (6 * dens), (int) (6 * dens));
+            panel.setElevation(4 * dens);
+            panel.setPadding((int) (5 * dens), (int) (5 * dens), (int) (5 * dens), (int) (5 * dens));
+            panel.setContentDescription("DSH 后台屏预览，可拖动；点击接管");
 
             LinearLayout header = new LinearLayout(this);
             header.setOrientation(LinearLayout.HORIZONTAL);
@@ -135,25 +139,25 @@ public class MainActivity extends Activity {
             TextView logo = new TextView(this);
             logo.setText("D");
             logo.setTextColor(0xFFFFFFFF);
-            logo.setTextSize(9);
+            logo.setTextSize(8);
             logo.setGravity(android.view.Gravity.CENTER);
             android.graphics.drawable.GradientDrawable logoBg = new android.graphics.drawable.GradientDrawable();
             logoBg.setColor(0xFF4D6BFE);
-            logoBg.setCornerRadius(4 * dens);
+            logoBg.setCornerRadius(3 * dens);
             logo.setBackground(logoBg);
-            header.addView(logo, new LinearLayout.LayoutParams((int) (16 * dens), (int) (16 * dens)));
+            header.addView(logo, new LinearLayout.LayoutParams((int) (14 * dens), (int) (14 * dens)));
             TextView label = new TextView(this);
             label.setText("后台屏");
             label.setTextColor(0xFF1F2328);
-            label.setTextSize(10);
+            label.setTextSize(9);
             label.setTypeface(null, android.graphics.Typeface.BOLD);
             LinearLayout.LayoutParams lllp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
-            lllp.leftMargin = (int) (4 * dens);
+            lllp.leftMargin = (int) (3 * dens);
             header.addView(label, lllp);
             TextView take = new TextView(this);
             take.setText("接管");
             take.setTextColor(0xFF4D6BFE);
-            take.setTextSize(10);
+            take.setTextSize(9);
             take.setTypeface(null, android.graphics.Typeface.BOLD);
             header.addView(take);
             panel.addView(header, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
@@ -162,26 +166,91 @@ public class MainActivity extends Activity {
             iv.setScaleType(ImageView.ScaleType.FIT_CENTER);
             android.graphics.drawable.GradientDrawable imgBg = new android.graphics.drawable.GradientDrawable();
             imgBg.setColor(0xFFF7F8FA);
-            imgBg.setCornerRadius(10 * dens);
+            imgBg.setCornerRadius(9 * dens);
             iv.setBackground(imgBg);
             iv.setClipToOutline(true);
-            LinearLayout.LayoutParams ilp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, (int) (178 * dens));
-            ilp.topMargin = (int) (4 * dens);
+            LinearLayout.LayoutParams ilp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, imageH);
+            ilp.topMargin = (int) (3 * dens);
             panel.addView(iv, ilp);
-            panel.setOnClickListener(new View.OnClickListener() {
-                @Override public void onClick(View v) {
-                    try { startActivity(new Intent(MainActivity.this, VscreenMirrorActivity.class)); } catch (Throwable t) { dlog("open mirror: " + t); }
-                }
-            });
             panel.setVisibility(View.GONE);
-            FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams((int) (118 * dens), (int) (214 * dens));
+
+            final FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(panelW, panelH);
             lp.gravity = android.view.Gravity.TOP | android.view.Gravity.END;
             lp.topMargin = (int) (120 * dens);
             lp.rightMargin = (int) (6 * dens);
+            try {
+                android.content.SharedPreferences sp = getSharedPreferences("dsh_mobile", MODE_PRIVATE);
+                int sr = sp.getInt("bg_right", -1), st = sp.getInt("bg_top", -1);
+                if (sr >= 0) lp.rightMargin = sr;
+                if (st >= 0) lp.topMargin = st;
+            } catch (Throwable t) {}
+
+            final float[] down = new float[2];
+            final int[] startMargins = new int[2];
+            final boolean[] moved = new boolean[1];
+            panel.setOnTouchListener(new View.OnTouchListener() {
+                @Override public boolean onTouch(View v, android.view.MotionEvent e) {
+                    FrameLayout.LayoutParams plp = (FrameLayout.LayoutParams) v.getLayoutParams();
+                    if (plp == null) return false;
+                    switch (e.getActionMasked()) {
+                        case android.view.MotionEvent.ACTION_DOWN:
+                            down[0] = e.getRawX();
+                            down[1] = e.getRawY();
+                            startMargins[0] = plp.rightMargin;
+                            startMargins[1] = plp.topMargin;
+                            moved[0] = false;
+                            return true;
+                        case android.view.MotionEvent.ACTION_MOVE: {
+                            float dx = e.getRawX() - down[0], dy = e.getRawY() - down[1];
+                            float slop = android.view.ViewConfiguration.get(MainActivity.this).getScaledTouchSlop();
+                            if (!moved[0] && (Math.abs(dx) > slop || Math.abs(dy) > slop)) moved[0] = true;
+                            if (moved[0]) {
+                                int cw = Math.max(0, root.getWidth() - root.getPaddingLeft() - root.getPaddingRight());
+                                int ch = Math.max(0, root.getHeight() - root.getPaddingTop() - root.getPaddingBottom());
+                                int maxR = Math.max(0, cw - Math.max(v.getWidth(), panelW));
+                                int maxT = Math.max(0, ch - Math.max(v.getHeight(), panelH));
+                                int nr = startMargins[0] - Math.round(dx);
+                                int nt = startMargins[1] + Math.round(dy);
+                                plp.rightMargin = Math.max(0, Math.min(maxR, nr));
+                                plp.topMargin = Math.max(0, Math.min(maxT, nt));
+                                v.setLayoutParams(plp);
+                            }
+                            return true;
+                        }
+                        case android.view.MotionEvent.ACTION_UP:
+                            if (moved[0]) {
+                                try {
+                                    getSharedPreferences("dsh_mobile", MODE_PRIVATE).edit()
+                                            .putInt("bg_right", plp.rightMargin)
+                                            .putInt("bg_top", plp.topMargin).apply();
+                                } catch (Throwable t) {}
+                            } else {
+                                try { startActivity(new Intent(MainActivity.this, VscreenMirrorActivity.class)); } catch (Throwable t) { dlog("open mirror: " + t); }
+                            }
+                            return true;
+                        case android.view.MotionEvent.ACTION_CANCEL:
+                            return true;
+                    }
+                    return false;
+                }
+            });
             root.addView(panel, lp);
             bgPreviewPanel = panel;
             bgPreviewImage = iv;
             bgPreviewHandler = new Handler(Looper.getMainLooper());
+            root.post(new Runnable() {
+                @Override public void run() {
+                    try {
+                        FrameLayout.LayoutParams plp = (FrameLayout.LayoutParams) panel.getLayoutParams();
+                        int cw = Math.max(0, root.getWidth() - root.getPaddingLeft() - root.getPaddingRight());
+                        int ch = Math.max(0, root.getHeight() - root.getPaddingTop() - root.getPaddingBottom());
+                        int maxR = Math.max(0, cw - panelW), maxT = Math.max(0, ch - panelH);
+                        plp.rightMargin = Math.max(0, Math.min(maxR, plp.rightMargin));
+                        plp.topMargin = Math.max(0, Math.min(maxT, plp.topMargin));
+                        panel.setLayoutParams(plp);
+                    } catch (Throwable t) {}
+                }
+            });
         } catch (Throwable t) { dlog("bg preview setup: " + t); }
     }
 
