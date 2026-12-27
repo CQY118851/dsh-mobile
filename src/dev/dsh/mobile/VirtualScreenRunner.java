@@ -27,21 +27,31 @@ import java.nio.file.Files;
  */
 public class VirtualScreenRunner {
     static final String LIVE_DIR = "/sdcard/Android/data/dev.dsh.mobile/files";
-    static final String LIVE_IMG = LIVE_DIR + "/vscreen-live.jpg";
-    static final String LIVE_META = LIVE_DIR + "/vscreen-meta.txt";
+    static String liveImgPath = LIVE_DIR + "/vscreen-live.jpg";
+    static String liveMetaPath = LIVE_DIR + "/vscreen-meta.txt";
     static Bitmap previewFrame = null;
 
     public static void main(String[] args) {
         int w = 720, h = 1600, dpi = 320;
         String dirPath = "/data/local/tmp/dsh_vscreen";
+        String previewDirPath = null;
+        String label = "dsh-agent";
         try {
             if (args.length >= 1) w = Integer.parseInt(args[0]);
             if (args.length >= 2) h = Integer.parseInt(args[1]);
             if (args.length >= 3) dpi = Integer.parseInt(args[2]);
             if (args.length >= 4) dirPath = args[3];
+            if (args.length >= 5 && args[4] != null && !args[4].isEmpty()) previewDirPath = args[4];
+            if (args.length >= 6 && args[5] != null && !args[5].isEmpty()) label = args[5];
         } catch (Throwable t) {}
         final File dir = new File(dirPath);
         dir.mkdirs();
+        if (previewDirPath != null) {
+            File pdir = new File(previewDirPath);
+            pdir.mkdirs();
+            liveImgPath = new File(pdir, "live.jpg").getAbsolutePath();
+            liveMetaPath = new File(pdir, "meta.txt").getAbsolutePath();
+        }
         try {
             if (Looper.myLooper() == null) Looper.prepareMainLooper();
             Context ctx = systemContext();
@@ -67,7 +77,7 @@ public class VirtualScreenRunner {
             for (int i = 0; cd != null && i < tiers.length && vd == null; i++) {
                 int flags = tiers[i];
                 try {
-                    Object o = cd.invoke(dm, "dsh-agent", w, h, dpi, reader.getSurface(), flags);
+                    Object o = cd.invoke(dm, label, w, h, dpi, reader.getSurface(), flags);
                     if (o instanceof VirtualDisplay) { vd = (VirtualDisplay) o; usedFlags = flags; }
                 } catch (Throwable t) {
                     Throwable c = t;
@@ -83,7 +93,7 @@ public class VirtualScreenRunner {
             Display disp = vd.getDisplay();
             int id = disp == null ? -1 : disp.getDisplayId();
             write(new File(dir, "display.txt"), id + " " + w + " " + h + " " + usedFlags + "\n");
-            writeReadable(new File(LIVE_META), id + " " + w + " " + h + "\n");
+            writeReadable(new File(liveMetaPath), id + " " + w + " " + h + "\n");
             System.out.println("display " + id + " flags " + usedFlags);
             File cmdFile = new File(dir, "cmd.txt");
             File resFile = new File(dir, "result.txt");
@@ -115,8 +125,8 @@ public class VirtualScreenRunner {
                 } else if (cmd.equals("stop")) {
                     try { vd.release(); } catch (Throwable t) {}
                     try { reader.close(); } catch (Throwable t) {}
-                    try { new File(LIVE_IMG).delete(); } catch (Throwable t) {}
-                    try { new File(LIVE_META).delete(); } catch (Throwable t) {}
+                    try { new File(liveImgPath).delete(); } catch (Throwable t) {}
+                    try { new File(liveMetaPath).delete(); } catch (Throwable t) {}
                     write(resFile, "ok stop\n");
                     return;
                 } else {
@@ -229,14 +239,15 @@ public class VirtualScreenRunner {
         Bitmap p = previewFrame;
         if (p == null) return;
         try {
-            File dir = new File(LIVE_DIR);
+            File out = new File(liveImgPath);
+            File dir = out.getParentFile();
+            if (dir == null) return;
             dir.mkdirs();
             File tmp = new File(dir, ".vscreen-live.tmp");
             FileOutputStream fos = new FileOutputStream(tmp);
             p.compress(Bitmap.CompressFormat.JPEG, 55, fos);
             fos.close();
             tmp.setReadable(true, false);
-            File out = new File(LIVE_IMG);
             try { out.delete(); } catch (Throwable t) {}
             tmp.renameTo(out);
             out.setReadable(true, false);

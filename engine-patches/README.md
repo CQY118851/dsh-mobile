@@ -17,9 +17,11 @@ node engine-patches/apply-engine-patches.mjs /data/data/dev.dsh.mobile/files/eng
 | `node_modules/@deepseek-ai/dsh-session-persistence-jsonl/lib/index.js` | 会话日志落盘时 `fs.link(tmp, final)` 在 App 私有目录被 SELinux 拒绝（EACCES/EPERM）时回退为同目录 `rename`，避免聊天/持久化失败。 |
 | `node_modules/@deepseek-ai/dsh-api-session-controller/lib/index.js` | 欢迎页/新会话尚未真正创建时上传附件，自动为该 sessionId 建会话，解决 `session not found`。 |
 | `node_modules/@deepseek-ai/dsh-attachment-local/lib/index.js` | 附件对象硬链接失败（SELinux 拒绝/不支持）时回退复制；祖先目录 `fsync` 失败时忽略，解决 `Unable to persist attachment` 与 `EACCES /data/user/0`。 |
+| `node_modules/@deepseek-ai/dsh-mcp-client/lib/index.js` | 给 `serverName: adb` 的 MCP 工具调用注入 `__dshSessionId`（当前 Agent 会话 ID），让后台虚拟屏按发起对话归属；adb-bridge MCP 读取该字段，旧引擎无此字段时回退到 App 上报的 active-session。 |
 
 ## 说明
 
 - 这些补丁只影响运行在 Android 沙箱里的引擎，不改变模型行为。
+- 后台屏会话归属依赖本补丁；升级引擎或重装引擎后请重新执行本脚本，否则多开后屏幕可能回退绑定到当前可见对话。
 - 官方升级引擎版本后，需要按同样思路重新核对/移植补丁（文件结构可能变化）。
 - 补丁文件是完整的 `lib/*.js`，仓库里保存的是文件而不是 diff，便于直接替换。

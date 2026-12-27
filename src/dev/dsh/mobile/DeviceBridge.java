@@ -165,6 +165,8 @@ public class DeviceBridge {
                 } catch (Throwable t) { out = "{\"error\":" + jsonStr(String.valueOf(t)) + "}"; }
             } else if ("/a11y/enable".equals(path)) {
                 out = autoEnableAccessibility();
+            } else if ("/clipboard".equals(path)) {
+                out = clipboardJson(q.get("text"));
             } else if ("/log".equals(path)) {
                 out = logJson(parseInt(q.get("n"), 60));
             } else {
@@ -207,6 +209,17 @@ public class DeviceBridge {
 
     static int parseInt(String s, int def) {
         try { return Integer.parseInt(s.trim()); } catch (Throwable t) { return def; }
+    }
+
+    String clipboardJson(String text) {
+        try {
+            android.content.ClipboardManager cm = (android.content.ClipboardManager) app.getSystemService(android.content.Context.CLIPBOARD_SERVICE);
+            if (cm == null) return "{\"error\":\"no_clipboard\"}";
+            cm.setPrimaryClip(android.content.ClipData.newPlainText("DSH Mobile", text == null ? "" : text));
+            return "{\"ok\":true}";
+        } catch (Throwable t) {
+            return "{\"error\":" + jsonStr(String.valueOf(t)) + "}";
+        }
     }
 
     static String jsonStr(String s) {

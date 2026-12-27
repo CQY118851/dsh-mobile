@@ -112,7 +112,10 @@ public class MainActivity extends Activity {
     ImageView bgPreviewImage;
     Handler bgPreviewHandler;
     boolean bgPreviewPolling = false;
-    long bgPreviewLastMtime = -1L;
+    volatile long bgPreviewLastMtime = -1L;
+    volatile String activeSessionId = "";
+    volatile String bgPreviewLoadedSession = "";
+    volatile String bgPreviewLoadedLive = "";
 
     void dlog(String s) {
         try { appendLine(new File(getExternalFilesDir(null), "webview-debug.log"), s); } catch (Throwable t) {}
@@ -227,7 +230,7 @@ public class MainActivity extends Activity {
                                             .putInt("bg_top", plp.topMargin).apply();
                                 } catch (Throwable t) {}
                             } else {
-                                try { startActivity(new Intent(MainActivity.this, VscreenMirrorActivity.class)); } catch (Throwable t) { dlog("open mirror: " + t); }
+                                try { startActivity(new Intent(MainActivity.this, VscreenMirrorActivity.class).putExtra("sessionId", activeSessionId)); } catch (Throwable t) { dlog("open mirror: " + t); }
                             }
                             return true;
                         case android.view.MotionEvent.ACTION_CANCEL:
@@ -274,9 +277,17 @@ public class MainActivity extends Activity {
         @Override public void run() {
             if (!bgPreviewPolling) return;
             try {
-                File f = new File(getExternalFilesDir(null), "vscreen-live.jpg");
+                JSONObject entry = VscreenRegistry.entry(MainActivity.this, activeSessionId);
+                String live = entry == null ? "" : entry.optString("live", "");
+                String sid = activeSessionId == null ? "" : activeSessionId;
+                if (!sid.equals(bgPreviewLoadedSession) || !live.equals(bgPreviewLoadedLive)) {
+                    bgPreviewLoadedSession = sid;
+                    bgPreviewLoadedLive = live;
+                    bgPreviewLastMtime = -1L;
+                }
+                File f = live.isEmpty() ? null : new File(live);
                 long now = System.currentTimeMillis();
-                boolean fresh = f.exists() && now - f.lastModified() < 6000;
+                boolean fresh = f != null && f.exists() && now - f.lastModified() < 6000;
                 if (fresh) {
                     long lm = f.lastModified();
                     if (lm != bgPreviewLastMtime && bgPreviewImage != null) {
@@ -319,6 +330,10 @@ public class MainActivity extends Activity {
         filesDir = getFilesDir();
         nativeDir = new File(getApplicationInfo().nativeLibraryDir);
         try {
+            String sid = readText(new File(filesDir, "active-session.txt"));
+            if (sid != null) activeSessionId = sid.trim();
+        } catch (Throwable t) {}
+        try {
             // A leftover platform.deepseek.com login cookie makes the auth page show the old account
             // (no QR code). Start each launch with clean WebView cookies so the login page shows the
             // phone / WeChat-QR login methods.
@@ -355,6 +370,7 @@ public class MainActivity extends Activity {
                 injectAutoSidebar(view);
                 applyThinkExpand(view);
                 injectBalanceBadge(view);
+                injectSessionReporter(view);
                 String h = url == null ? "" : url;
                 String lip = lanIp();
                 boolean enginePage = h.contains("127.0.0.1:" + PORT) || h.contains("localhost:" + PORT) || (lip != null && h.contains(lip + ":" + PORT));
@@ -1392,6 +1408,10 @@ public class MainActivity extends Activity {
         public void refreshBalance() {
             fetchBalanceForSidebar();
         }
+        @JavascriptInterface
+        public void setActiveSession(final String id) {
+            updateActiveSession(id);
+        }
     }
 
     String readPlatformToken() {
@@ -1553,6 +1573,45 @@ public class MainActivity extends Activity {
                 + "tick();window.__dshMobileBalanceTimer=setInterval(tick,2000);"
                 + "})();";
         try { v.evaluateJavascript(js, null); } catch (Throwable t) {}
+    }
+
+    /** Report the active DSH conversation so the app and the background-screen MCP can bind screens per conversation. */
+    void injectSessionReporter(WebView v) {
+        if (v == null) return;
+        String js = "(function(){"
+                + "if(window.__dshSessionReporterTimer){clearInterval(window.__dshSessionReporterTimer);window.__dshSessionReporterTimer=null;}"
+                + "var last=null,misses=0;"
+                + "function findId(){"
+                + "var cs=document.querySelectorAll('[data-conversation-session]');var fallback='';"
+                + "for(var c=0;c<cs.length;c++){try{var sid=cs[c].getAttribute('data-conversation-session');if(!sid)continue;if(!fallback)fallback=sid;var cr=cs[c].getBoundingClientRect();if(cr.width>0&&cr.height>0&&cr.right>0&&cr.left<window.innerWidth&&cr.bottom>0&&cr.top<window.innerHeight)return sid;}catch(e){}}"
+                + "var els=document.querySelectorAll('[id^=\"dsh-session-panel-toggle-\"]');"
+                + "for(var i=0;i<els.length;i++){try{var id=els[i].id.substring('dsh-session-panel-toggle-'.length);if(!id)continue;if(!fallback)fallback=id;var r=els[i].getBoundingClientRect();if(r.width>0&&r.height>0&&r.right>0&&r.left<window.innerWidth&&r.bottom>0&&r.top<window.innerHeight)return id;}catch(e){}}"
+                + "return fallback;}"
+                + "function tick(){var id=findId();if(id){misses=0;if(id!==last){last=id;try{window.DSHMobile.setActiveSession(id);}catch(e){}}}"
+                + "else if(++misses>=3&&last!==''){last='';try{window.DSHMobile.setActiveSession('');}catch(e){}}"
+                + "}"
+                + "tick();window.__dshSessionReporterTimer=setInterval(tick,800);"
+                + "})();";
+        try { v.evaluateJavascript(js, null); } catch (Throwable t) {}
+    }
+
+    void updateActiveSession(String id) {
+        String v = id == null ? "" : id.trim();
+        if (v.length() > 160 || (!v.isEmpty() && !v.matches("[A-Za-z0-9._:-]+"))) v = "";
+        boolean changed = !v.equals(activeSessionId);
+        activeSessionId = v;
+        try {
+            File dst = new File(filesDir, "active-session.txt");
+            File tmp = new File(filesDir, "active-session.txt.tmp");
+            writeText(tmp, v + "\n");
+            if (!tmp.renameTo(dst)) writeText(dst, v + "\n");
+        } catch (Throwable t) {}
+        if (changed) {
+            dlog("active-session=" + v);
+            bgPreviewLoadedSession = "";
+            bgPreviewLoadedLive = "";
+            bgPreviewLastMtime = -1L;
+        }
     }
 
     /** Native settings panel (phone permissions, Shizuku, battery, status, prompt, log, restart, update, about). */

@@ -66,8 +66,9 @@ Android 10+ 的 W^X 限制不允许 App 执行私有数据目录（`files/`）�
 - 断网保护小智能体：`EngineService` 启动极轻量的 `offline-agent/index.mjs`（不加载 1B 模型），每 60 秒检查网络、在线每 5 分钟及检测到断网时立即快照最新会话文件、未提交 Git diff/未跟踪小文件和最近修改文件，保存在 `$DSH_HOME/offline-agent/checkpoints/`，最新恢复摘要为 `offline-agent/latest.md`；源码见 `offline-agent/`。
 - 侧栏实时余额：注入 WebView 后在左侧栏账号头像行右侧显示一个余额小徽标（`¥充值+赠金`，每 30 秒刷新；侧栏打开/页面可见时刷新），不改变官方账号菜单点击；原生代码读取本机已登录凭据后调用 DeepSeek Platform 的 `get_user_summary`，未登录或 token 失效时自动隐藏。
 - 数字助理服务：保留 `DshVoiceInteractionService` / `DshVoiceSessionService` / `DshRecognitionService`（manifest 声明 `BIND_VOICE_INTERACTION` 与 `android.service.voice.VoiceInteractionService`，`res/xml/voice_interaction_service.xml` 声明 session/recognition service），但**当前系统默认助理是 YOYO（MagicVoice）**；DSH Mobile 不再自动申请 ASSISTANT role，也不会改 `voice_interaction_service`/`assistant`。
-- 后台屏输入法：`DshImeService` 是无键盘界面的极简 InputMethodService（默认不被设为输入法）。后台虚拟屏操作需要输入时临时 `ime set dev.dsh.mobile/.DshImeService`，避免系统键盘弹到用户主屏，操作后切回原输入法；文本仍通过 `input -d <display> text` 注入。
-- 后台屏直播与接管：`VirtualScreenRunner` 每 ~0.7s 抓一帧、每 ~1.2s 把 480px 宽 JPEG 写到 App 外部文件 `vscreen-live.jpg` 和 `vscreen-meta.txt`；MainActivity 在对话界面悬浮一个 92dp 宽的白卡小窗（可拖动，位置存 SharedPreferences `bg_right`/`bg_top`，后台屏未运行时隐藏），点按 `VscreenMirrorActivity` 可看大画面并用触摸/滑动/返回键/主页/文字输入接管（输入映射到 `input -d <id>`）。
+- 后台屏输入：**绝不切换系统默认输入法**。旧隐藏输入法 `DshImeService` 已按用户要求从源码与 manifest 移除（系统保持百度输入法）。`mcp__adb__vscreen_text` 和接管页「粘贴文字」都改为**剪贴板粘贴**：先把文字写入系统剪贴板（设备桥 `/clipboard` 或 `ClipboardManager`），再向后台屏发送 `KEYCODE_PASTE`；不再使用 `input text` 或输入法。
+- 后台屏按对话隔离：每个 DSH 对话（session）各自保留一块 720×1600 虚拟屏；App 注入 JS 上报当前会话（`[data-conversation-session]`，备用 `dsh-session-panel-toggle-<id>`），MCP 在 `files/vscreen-sessions.json` 维护会话到 display/live 文件的映射，runner 目录为 `/data/local/tmp/dsh_vscreen/sessions/<safe>/`，实时画面写到 `files/vscreen/<safe>/live.jpg`。切换对话时右上角小窗自动换成该对话的后台屏，没有则隐藏；`vscreen_*` 工具自动作用于当前对话。旧的全局屏保留为 manhua 项目会话的 legacy 条目，不随其他对话显示。
+- 后台屏直播与接管：`VirtualScreenRunner` 每 ~0.7s 抓一帧、每 ~1.2s 写 480px 宽 JPEG；MainActivity 在对话界面悬浮一个 92dp 宽的白卡小窗（可拖动，位置存 SharedPreferences `bg_right`/`bg_top`，仅显示当前对话的后台屏），点按打开 `VscreenMirrorActivity` 接管（触摸/滑动/返回键/主页/「粘贴文字」；输入映射到 `input -d <id>`）。
 - 视觉统一：所有自绘原生界面（设置页、后台屏小窗、接管页）采用 DSH/DeepSeek Harness 官方风格——白底、浅灰卡片、#E8EAED 发丝边、16–22dp 圆角、#4D6BFE 强调色、胶囊按钮、浅色状态栏。
 
 ## 备注
@@ -92,9 +93,10 @@ Android 10+ 的 W^X 限制不允许 App 执行私有数据目录（`files/`）�
 - 新增默认数字助理服务（VoiceInteractionService/VoiceInteractionSessionService/RecognitionService）与 `ACTION_ASSIST` 入口，可将 DSH Mobile 设为系统的数字助理；修复 git 编译期 `SHELL_PATH`（Termux 的 `/data/data/com.termux/files/usr/bin/sh` 在 App 里不可执行）→ 原位改写为更短的 `/data/user/0/dev.dsh.mobile/files/sh`（`files/bin/sh`→libbash.so），credential helper 可用；dshhome 模板同步纳入 self-bridge/技能/最新 AGENTS/profile。
 - 适配 Android 17：targetSdk 37；manifest 改为 release（`debuggable=false`）以消除系统的「可调试应用/16 KB 对齐」兼容性提示；`files/sh` 链接由 MainActivity/EngineService 持久创建；构建前清理 `libs/*.pre-shellpatch` 等备份文件，避免打进 APK。
 - 默认权限：MainActivity/EngineService 为引擎设置 `DSH_PERMISSION_MODE=danger-full-access`，profile 的 `permission` 默认 `defaultPreset: danger-full-access`（用户授权本地 ADB/设备桥/后台屏/Termux/工作区权限修改自动执行，不弹审批框）；EngineService 增加 20s 看门狗，Activity 不在或日志陈旧时自动拉起引擎；后台屏默认操作写入 AGENTS/persona。
+- 后台屏会话归属补丁：引擎 `@deepseek-ai/dsh-mcp-client/lib/index.js` 给 `serverName: adb` 的 MCP 调用注入当前 Agent 会话 ID（`__dshSessionId`），`adb-bridge` MCP 用它把后台屏绑定到发起对话；补丁源文件在 `engine-patches/node_modules/@deepseek-ai/dsh-mcp-client/lib/index.js`，`adb-bridge` MCP 源码在 `adb-bridge/index.mjs`。
 - ~~默认数字助理（2026-12-27 已切换）~~（**历史，已回退**）：曾停用 YOYO 并把 `voice_interaction_service`/`assistant`/ASSISTANT role 指向 DSH；2026-12-27 15:41 按用户要求已恢复 YOYO，并移除 MainActivity 中自动回写助理的线程。现在不要再停用 YOYO，除非用户明确要求。
-- 接管页：runner 的 `vscreen-meta.txt` 只在创建显示时写一次，`VscreenMirrorActivity` 不再按 mtime 判旧，而用 `vscreen-live.jpg` 新鲜度判断后台屏是否运行，避免运行 12s 后误报“未运行”。
-- 后台屏直播小窗 + `VscreenMirrorActivity` 接管页；`DshImeService` 无键盘输入法；EngineService 看门狗 + `stopWithTask=false`；profile `permission` 默认 `danger-full-access` 与 `DSH_PERMISSION_MODE` 环境双保险。
+- 接管页：`VscreenMirrorActivity` 通过 intent 的 `sessionId` 和 `files/vscreen-sessions.json` 获取对应 display/live；按 live 文件新鲜度判断后台屏是否运行，避免误报“未运行”。
+- 后台屏按会话独立 + `VscreenMirrorActivity` 接管页 + 剪贴板粘贴输入（无隐藏输入法）；EngineService 看门狗 + `stopWithTask=false`；profile `permission` 默认 `danger-full-access` 与 `DSH_PERMISSION_MODE` 环境双保险。
 
 ## 更新记录（2026-12-25 晚）
 

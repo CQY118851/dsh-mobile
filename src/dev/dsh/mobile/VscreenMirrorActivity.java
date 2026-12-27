@@ -23,6 +23,8 @@ import android.widget.LinearLayout;
 import android.widget.TextView;
 import android.widget.Toast;
 
+import org.json.JSONObject;
+
 import java.io.File;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -46,6 +48,7 @@ public class VscreenMirrorActivity extends Activity {
     Handler handler;
     boolean polling = false;
     int displayId = -1;
+    String sessionId = "";
     int dw = 720, dh = 1600;
     long lastFrameMtime = -1;
     float downX, downY;
@@ -75,6 +78,15 @@ public class VscreenMirrorActivity extends Activity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        try {
+            sessionId = getIntent() == null ? "" : getIntent().getStringExtra("sessionId");
+            if (sessionId == null) sessionId = "";
+            sessionId = sessionId.trim();
+            if (sessionId.isEmpty()) {
+                String s = MainActivity.readText(new File(getFilesDir(), "active-session.txt"));
+                if (s != null) sessionId = s.trim();
+            }
+        } catch (Throwable t) { sessionId = ""; }
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
         root.setBackgroundColor(C_BG);
@@ -133,7 +145,7 @@ public class VscreenMirrorActivity extends Activity {
         actions.setGravity(Gravity.CENTER_VERTICAL);
         actions.setBackgroundColor(C_BG);
         actions.setPadding((int) dp(16), (int) dp(2), (int) dp(16), (int) dp(8));
-        actions.addView(pill("文字输入", false, new View.OnClickListener() { @Override public void onClick(View v) { showTextDialog(); } }));
+        actions.addView(pill("粘贴文字", false, new View.OnClickListener() { @Override public void onClick(View v) { showTextDialog(); } }));
         TextView gap1 = new TextView(this); gap1.setLayoutParams(new LinearLayout.LayoutParams((int) dp(8), 1)); actions.addView(gap1);
         actions.addView(pill("返回键", false, new View.OnClickListener() { @Override public void onClick(View v) { sendKey("KEYCODE_BACK"); } }));
         TextView gap2 = new TextView(this); gap2.setLayoutParams(new LinearLayout.LayoutParams((int) dp(8), 1)); actions.addView(gap2);
@@ -218,18 +230,14 @@ public class VscreenMirrorActivity extends Activity {
 
     void readMeta() {
         try {
-            File f = new File(getExternalFilesDir(null), "vscreen-meta.txt");
-            // The runner writes meta once per display; its mtime is not refreshed. Do not treat an
-            // old meta file as "not running" — the live JPEG freshness already decides that.
-            if (!f.exists()) return;
-            String s = new String(java.nio.file.Files.readAllBytes(f.toPath()), "UTF-8").trim();
-            String[] p = s.split("\\s+");
-            if (p.length >= 3) {
-                int id = Integer.parseInt(p[0]);
-                int w = Integer.parseInt(p[1]);
-                int h = Integer.parseInt(p[2]);
-                if (id >= 0 && w > 0 && h > 0) { displayId = id; dw = w; dh = h; }
-            }
+            JSONObject entry = VscreenRegistry.entry(this, sessionId);
+            if (entry == null) { displayId = -1; return; }
+            int id = entry.optInt("displayId", -1);
+            int w = entry.optInt("width", 720);
+            int h = entry.optInt("height", 1600);
+            if (id >= 0) displayId = id;
+            if (w > 0) dw = w;
+            if (h > 0) dh = h;
         } catch (Throwable t) {}
     }
 
@@ -241,9 +249,18 @@ public class VscreenMirrorActivity extends Activity {
     void sendText(final String text) {
         if (displayId < 0) { Toast.makeText(this, "后台屏未运行", Toast.LENGTH_SHORT).show(); return; }
         if (text == null || text.isEmpty()) return;
-        String escaped = text.replace(" ", "%s");
-        String quoted = "'" + escaped.replace("'", "'\\''") + "'";
-        sendCmd("input -d " + displayId + " text " + quoted);
+        try {
+            android.content.ClipboardManager cm = (android.content.ClipboardManager) getSystemService(android.content.Context.CLIPBOARD_SERVICE);
+            cm.setPrimaryClip(android.content.ClipData.newPlainText("DSH Mobile", text));
+        } catch (Throwable t) {
+            Toast.makeText(this, "设置剪贴板失败", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        try {
+            handler.postDelayed(new Runnable() {
+                @Override public void run() { sendCmd("input -d " + displayId + " keyevent KEYCODE_PASTE"); }
+            }, 200);
+        } catch (Throwable t) {}
     }
 
     void sendCmd(final String cmd) {
@@ -263,11 +280,11 @@ public class VscreenMirrorActivity extends Activity {
     void showTextDialog() {
         final EditText et = new EditText(this);
         et.setSingleLine(true);
-        et.setHint("英文/数字（可含空格）");
+        et.setHint("任意文字（通过剪贴板粘贴）");
         new AlertDialog.Builder(this)
-                .setTitle("向后台屏输入文字")
+                .setTitle("把文字粘贴到后台屏")
                 .setView(et)
-                .setPositiveButton("发送", new DialogInterface.OnClickListener() {
+                .setPositiveButton("粘贴", new DialogInterface.OnClickListener() {
                     @Override public void onClick(DialogInterface d, int w) { sendText(et.getText().toString()); }
                 })
                 .setNegativeButton("取消", null)
@@ -279,9 +296,11 @@ public class VscreenMirrorActivity extends Activity {
             if (!polling) return;
             try {
                 readMeta();
-                File f = new File(getExternalFilesDir(null), "vscreen-live.jpg");
+                JSONObject entry = VscreenRegistry.entry(VscreenMirrorActivity.this, sessionId);
+                String live = entry == null ? "" : entry.optString("live", "");
+                File f = live.isEmpty() ? null : new File(live);
                 long now = System.currentTimeMillis();
-                boolean fresh = f.exists() && now - f.lastModified() < 6000;
+                boolean fresh = f != null && f.exists() && now - f.lastModified() < 6000;
                 if (fresh) {
                     long lm = f.lastModified();
                     if (lm != lastFrameMtime) {
@@ -291,6 +310,8 @@ public class VscreenMirrorActivity extends Activity {
                             lastFrameMtime = lm;
                         }
                     }
+                } else {
+                    displayId = -1;
                 }
                 if (displayId >= 0 && fresh) info.setText("显示 #" + displayId + " · 点按=触摸 · 滑动=拖动 · 返回对话不停止后台屏");
                 else info.setText("后台屏未运行或已停止");
