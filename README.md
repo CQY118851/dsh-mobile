@@ -7,28 +7,27 @@
 ## 结构
 
 ```
-app/
-  AndroidManifest.xml
-  build-app.sh              # Termux 内构建脚本（aapt2 / kotlinc / javac / d8 / apksigner）
-  src/dev/dsh/mobile/       # Kotlin + Java 源码
-    MainActivity.java       # 主界面：WebView、引擎启动、JS 注入、返回键、模式选择器
-    SettingsActivity.kt     # 原生设置主页（Kotlin，统一 Ui 设计系统）
-    SettingPageActivity.java# 各设置子页（官方设置/能力/扩展/会话模式/提示词/权限/关于…）
-    Ui.kt                   # 统一设计系统（颜色/间距/组件工厂）
-    EngineService.java      # 前台服务 + 后台预热引擎（开机/重建自动拉起）
-    BootReceiver.java       # 开机 / 应用更新后启动引擎服务
-    DeviceBridge.java       # 本地设备桥 HTTP 服务（shell / termux / a11y / 内嵌 ADB）
-    DshAccessibilityService.java
-    VirtualScreenRunner.java
-  res/                      # 图标、无障碍配置等
-  libs-java/                # Shizuku API jar
-build/
-  build-official-engine.mjs # 从官方 dsh 包构建 Android 引擎 zip
-  build-web-engine.mjs
-  prepare-dshhome.mjs       # 生成 dsh-home 模板 zip（不含凭据）
-  zipdir.mjs / wslog.cjs
-  mcp/device-bridge/        # 手机设备桥 MCP 服务器（Node）
-  selfdev/                  # 自更新脚本（检查官方更新 / 重建引擎）
+AndroidManifest.xml
+build-app.sh                # Termux 内构建脚本（aapt2 / kotlinc / javac / d8 / apksigner）
+src/dev/dsh/mobile/         # Kotlin + Java 源码
+  MainActivity.java         # 主界面：WebView、引擎启动、JS 注入、返回键、模式选择器
+  SettingsActivity.kt       # 原生设置主页（Kotlin，统一 Ui 设计系统）
+  SettingPageActivity.kt    # 各设置子页（官方设置/能力/扩展/会话模式/提示词/权限/关于…）
+  Ui.kt                     # 统一设计系统（颜色/间距/组件工厂）
+  EngineService.kt          # 前台服务 + 后台预热引擎（开机/重建自动拉起）
+  BootReceiver.kt           # 开机 / 应用更新后启动引擎服务
+  DeviceBridge.java         # 本地设备桥 HTTP 服务（shell / termux / a11y / 内嵌 ADB）
+  DshAccessibilityService.kt
+  VirtualScreenRunner.java
+res/                        # 图标、无障碍配置等
+libs-java/                  # Shizuku API jar
+device-bridge/index.mjs     # 手机设备桥 MCP 服务器（Node）
+selfdev/                    # 自更新脚本（检查官方更新 / 重建引擎）
+engine-patches/             # 本应用对官方 dsh 引擎的 Android 兼容补丁（可重复应用）
+build-official-engine.mjs   # 从官方 dsh 包构建 Android 引擎 zip
+build-web-engine.mjs
+prepare-dshhome.mjs         # 生成 dsh-home 模板 zip（不含凭据）
+zipdir.mjs / wslog.cjs
 ```
 
 ## 构建
@@ -45,7 +44,10 @@ build/
 
 - `libnodejs.so`：Termux 标准 Node 24（bionic），用于运行 `dsh web` 引擎（从 Termux 仓库的 `nodejs-lts` 包提取）。
 - 其依赖库按 soname 放在同目录：`libcares.so`、`libcrypto.so.4`、`libssl.so.4`、`libicu*.so.79*`、`libsqlite3.so*`、`libz.so.1*`、`libc++_shared.so`、`librg.so`（ripgrep）等；`LD_LIBRARY_PATH` 指向 nativeLibraryDir。
+- `libbash.so`（Termux bash 5.2）、`libgit.so`（Termux git 2.98）、`libgit-remote-http.so`、`libless.so` 及其依赖（`libpcre2-8.so`、`libiconv.so`、`libcurl.so`、`libnghttp2.so`、`libnghttp3.so`、`libssh2.so`、`libssl.so.3`、`libcrypto.so.3`、`libreadline.so.8`、`libncursesw.so.6`、`libandroid-support.so`）。
 - 说明：这部分二进制不随源码提供，需要自行从 Termux 包/官方发布中获取。
+
+Android 10+ 的 W^X 限制不允许 App 执行私有数据目录（`files/`）里的文件，所以可执行文件都必须以 `lib*.so` 名义放进 APK 的 `lib/arm64-v8a`。`MainActivity` / `EngineService` 每次启动都会在 `files/bin` 和 `files/git-core` 下重建指向 nativeLibraryDir 的符号链接，并给引擎进程设置 `GIT_EXEC_PATH`、`GIT_TEMPLATE_DIR`、`GIT_SSL_CAINFO`、`GIT_TERMINAL_PROMPT=0`。git 的 HTTPS helper（`git-remote-https`）经 `GIT_EXEC_PATH` 找到。
 
 ## 主要功能
 
@@ -56,12 +58,20 @@ build/
 - 设置：统一使用 `Ui.kt` 设计系统（白底、行分隔、线性图标、16sp 标题、12sp 说明）；官方设置（账号/模型/用量/插件）合并到一页。
 - 系统提示词可编辑（写 cordis.patch.yml 的 personaPrefix 并自动备份）；配置导出/导入；会话模式、思考显示（展开思考 / 中文思考）。
 - 设备能力：内嵌无线 ADB（基于 adb 配对密钥，经 adb-cli.mjs）、Shizuku 回退、无障碍服务、Termux run-as、虚拟屏（VirtualScreenRunner）、局域网访问开关。
+- 终端工具链：App 内 `bash` / `git` / `less` 可直接使用（`git init/commit/clone https` 已验证）；git 全局身份、HTTPS CA、credential.helper=store 已配置，可读写 GitHub 仓库。
 
 ## 备注
 
 - 包名 `dev.dsh.mobile`。
 - 引擎与 dsh-home 模板需自行准备；官方 dsh 版本兼容 0.3.0 系列。
 - 本仓库用于分享客户端实现，不含任何账号、令牌或用户数据。
+- 仓库地址：<https://github.com/CQY118851/dsh-mobile>。
+
+## 更新记录（2026-12-27）
+
+- 终端工具链落地：APK 内置 Termux bash 5.2 / git 2.98 / less，`files/bin` 符号链接 + `GIT_*` 环境；环境面板不再报 `git not found`，Agent 的 bash 工具恢复可用。
+- 引擎补丁固化到 `engine-patches/`：会话尚未创建时的图片上传自动建会话、attachment 硬链接失败回退复制 + 目录 fsync 容错、flock 纯 JS、会话 JSONL 链接失败回退 rename。
+- 修正 README 与仓库实际结构不一致之处（Kotlin 文件名、目录布局、原生库清单）。
 
 ## 更新记录（2026-12-25 晚）
 

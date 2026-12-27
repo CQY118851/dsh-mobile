@@ -2136,6 +2136,20 @@ public class MainActivity extends Activity {
         t.start();
     }
 
+    /**
+     * Link a tool name in files/bin (or files/git-core) to an executable shipped in the APK native
+     * library directory. App-private data files cannot be executed on modern Android (W^X), but the
+     * nativeLibraryDir is the one exec-allowed place, and symlinks pointing into it do work.
+     */
+    static void linkTool(File dir, String name, File target) {
+        try {
+            if (target == null || !target.exists()) return;
+            File link = new File(dir, name);
+            try { Files.deleteIfExists(link.toPath()); } catch (Throwable t) {}
+            Files.createSymbolicLink(link.toPath(), target.toPath());
+        } catch (Throwable t) { Log.w(TAG, "symlink " + name + ": " + t); }
+    }
+
     void runEngine() {
         try {
             File engineDir = new File(filesDir, "engine");
@@ -2160,16 +2174,30 @@ public class MainActivity extends Activity {
             realHome.mkdirs(); homeDir.mkdirs(); tmpDir.mkdirs(); binDir.mkdirs();
             File tmNode = new File(nativeDir, "libnodejs.so");
             String nodeExe = (tmNode.exists() ? tmNode : new File(nativeDir, "libdshnode.so")).getAbsolutePath();
-            File nodeLink = new File(binDir, "node");
-            if (!Files.isRegularFile(nodeLink.toPath())) {
-                try { Files.deleteIfExists(nodeLink.toPath()); } catch (Throwable t) {}
-                try { Files.createSymbolicLink(nodeLink.toPath(), new File(nodeExe).toPath()); } catch (Throwable t) { Log.w(TAG, "symlink node: " + t); }
-            }
-            File rgLink = new File(binDir, "rg");
-            if (!Files.isRegularFile(rgLink.toPath())) {
-                try { Files.deleteIfExists(rgLink.toPath()); } catch (Throwable t) {}
-                try { Files.createSymbolicLink(rgLink.toPath(), new File(nativeDir, "librg.so").toPath()); } catch (Throwable t) { Log.w(TAG, "symlink rg: " + t); }
-            }
+            linkTool(binDir, "node", new File(nodeExe));
+            linkTool(binDir, "rg", new File(nativeDir, "librg.so"));
+            // Git + bash + less come from Termux binaries renamed to lib*.so in the APK and
+            // symlinked here so the engine's PATH can run them.
+            linkTool(binDir, "bash", new File(nativeDir, "libbash.so"));
+            linkTool(binDir, "git", new File(nativeDir, "libgit.so"));
+            linkTool(binDir, "less", new File(nativeDir, "libless.so"));
+            linkTool(binDir, "git-remote-http", new File(nativeDir, "libgit-remote-http.so"));
+            linkTool(binDir, "git-remote-https", new File(nativeDir, "libgit-remote-http.so"));
+            linkTool(binDir, "git-upload-pack", new File(nativeDir, "libgit.so"));
+            linkTool(binDir, "git-receive-pack", new File(nativeDir, "libgit.so"));
+            linkTool(binDir, "git-upload-archive", new File(nativeDir, "libgit.so"));
+            File gitCore = new File(filesDir, "git-core");
+            gitCore.mkdirs();
+            linkTool(gitCore, "git-remote-http", new File(nativeDir, "libgit-remote-http.so"));
+            linkTool(gitCore, "git-remote-https", new File(nativeDir, "libgit-remote-http.so"));
+            linkTool(gitCore, "git-upload-pack", new File(nativeDir, "libgit.so"));
+            linkTool(gitCore, "git-receive-pack", new File(nativeDir, "libgit.so"));
+            linkTool(gitCore, "git-upload-archive", new File(nativeDir, "libgit.so"));
+            linkTool(gitCore, "git-credential-store", new File(nativeDir, "libgit.so"));
+            linkTool(gitCore, "git-credential-cache", new File(nativeDir, "libgit.so"));
+            linkTool(gitCore, "git-credential-cache--daemon", new File(nativeDir, "libgit.so"));
+            File gitTemplates = new File(filesDir, "git-templates");
+            gitTemplates.mkdirs();
 
             // Wait a moment if EngineService (boot / system restart) is currently starting the engine
             try {
@@ -2252,6 +2280,10 @@ public class MainActivity extends Activity {
             env.put("NODE_OPTIONS", "--max-old-space-size=768 --network-family-autoselection-attempt-timeout=1500");
             File caFile = new File(filesDir, "certs/android-ca.pem");
             if (caFile.exists()) env.put("NODE_EXTRA_CA_CERTS", caFile.getAbsolutePath());
+            env.put("GIT_EXEC_PATH", gitCore.getAbsolutePath());
+            env.put("GIT_TEMPLATE_DIR", gitTemplates.getAbsolutePath());
+            env.put("GIT_TERMINAL_PROMPT", "0");
+            if (caFile.exists()) env.put("GIT_SSL_CAINFO", caFile.getAbsolutePath());
             pb.redirectErrorStream(true);
             Process p = pb.start();
             engine = p;

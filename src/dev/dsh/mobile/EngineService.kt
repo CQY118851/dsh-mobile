@@ -14,6 +14,7 @@ import java.io.InputStreamReader
 import java.net.InetSocketAddress
 import java.net.Socket
 import java.nio.charset.StandardCharsets
+import java.nio.file.Files
 import java.util.regex.Pattern
 
 /**
@@ -68,6 +69,26 @@ class EngineService : Service() {
                 val nativeDir = applicationInfo.nativeLibraryDir
                 val tmNode = File(nativeDir, "libnodejs.so")
                 val nodeExe = (if (tmNode.exists()) tmNode else File(nativeDir, "libdshnode.so")).absolutePath
+                linkTool(binDir, "node", File(nodeExe))
+                linkTool(binDir, "rg", File(nativeDir, "librg.so"))
+                linkTool(binDir, "bash", File(nativeDir, "libbash.so"))
+                linkTool(binDir, "git", File(nativeDir, "libgit.so"))
+                linkTool(binDir, "less", File(nativeDir, "libless.so"))
+                linkTool(binDir, "git-remote-http", File(nativeDir, "libgit-remote-http.so"))
+                linkTool(binDir, "git-remote-https", File(nativeDir, "libgit-remote-http.so"))
+                linkTool(binDir, "git-upload-pack", File(nativeDir, "libgit.so"))
+                linkTool(binDir, "git-receive-pack", File(nativeDir, "libgit.so"))
+                linkTool(binDir, "git-upload-archive", File(nativeDir, "libgit.so"))
+                val gitCore = File(filesDir, "git-core"); gitCore.mkdirs()
+                linkTool(gitCore, "git-remote-http", File(nativeDir, "libgit-remote-http.so"))
+                linkTool(gitCore, "git-remote-https", File(nativeDir, "libgit-remote-http.so"))
+                linkTool(gitCore, "git-upload-pack", File(nativeDir, "libgit.so"))
+                linkTool(gitCore, "git-receive-pack", File(nativeDir, "libgit.so"))
+                linkTool(gitCore, "git-upload-archive", File(nativeDir, "libgit.so"))
+                linkTool(gitCore, "git-credential-store", File(nativeDir, "libgit.so"))
+                linkTool(gitCore, "git-credential-cache", File(nativeDir, "libgit.so"))
+                linkTool(gitCore, "git-credential-cache--daemon", File(nativeDir, "libgit.so"))
+                val gitTemplates = File(filesDir, "git-templates"); gitTemplates.mkdirs()
                 val workDir = File(filesDir, "work"); workDir.mkdirs()
                 val cacheTmp = File(filesDir, "cache/tmp"); cacheTmp.mkdirs()
                 val cc = File(filesDir, "cache/node-compile-cache"); cc.mkdirs()
@@ -103,6 +124,10 @@ class EngineService : Service() {
                 env["DSH_ANDROID_LOCALE"] = java.util.Locale.getDefault().toLanguageTag()
                 env["DSH_TELEMETRY_DISABLED"] = "1"
                 env["NODE_EXTRA_CA_CERTS"] = File(filesDir, "certs/android-ca.pem").absolutePath
+                env["GIT_EXEC_PATH"] = gitCore.absolutePath
+                env["GIT_TEMPLATE_DIR"] = gitTemplates.absolutePath
+                env["GIT_TERMINAL_PROMPT"] = "0"
+                env["GIT_SSL_CAINFO"] = File(filesDir, "certs/android-ca.pem").absolutePath
                 env["NODE_COMPILE_CACHE"] = cc.absolutePath
                 val p = pb.start()
                 appendLine(log, "=== service engine started ===")
@@ -122,6 +147,16 @@ class EngineService : Service() {
             }
         } catch (t: Throwable) {
             starting = false
+        }
+    }
+
+    private fun linkTool(dir: File, name: String, target: File) {
+        try {
+            if (!target.exists()) return
+            val link = File(dir, name)
+            try { Files.deleteIfExists(link.toPath()) } catch (t: Throwable) {}
+            Files.createSymbolicLink(link.toPath(), target.toPath())
+        } catch (t: Throwable) {
         }
     }
 
