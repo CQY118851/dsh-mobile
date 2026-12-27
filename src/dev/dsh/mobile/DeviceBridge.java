@@ -36,7 +36,7 @@ public class DeviceBridge {
     public static final int PORT = 38472;
     static final int REQ_SHIZUKU = 4211;
 
-    final MainActivity app;
+    volatile MainActivity app;
     volatile boolean running = false;
     ServerSocket server;
     final AtomicReference<String> lastPermissionResult = new AtomicReference<String>("none");
@@ -325,12 +325,7 @@ public class DeviceBridge {
         if (adb != null && !adb.contains("\"error\"") && adb.contains("\"code\":0")) return adb;
         if (!shizukuGranted()) {
             if (adbTried) return adb;
-            new Handler(Looper.getMainLooper()).post(new Runnable() {
-                @Override public void run() {
-                    try { if (shizukuPing()) Shizuku.requestPermission(REQ_SHIZUKU); } catch (Throwable t) {}
-                }
-            });
-            return "{\"error\":\"no_shell_channel\",\"message\":\"内嵌 ADB 通道不可用（请保持「无线调试」开启），Shizuku 也未授权；已尝试弹出 Shizuku 授权请求\",\"status\":" + shizukuStatusJson() + "}";
+            return "{\"error\":\"no_shell_channel\",\"message\":\"内嵌 ADB 通道不可用（请保持「无线调试」开启），Shizuku 也未授权；可在设置页手动授权 Shizuku\",\"status\":" + shizukuStatusJson() + "}";
         }
         String r = execViaShizuku(new String[]{"/system/bin/sh", "-c", cmd}, timeoutMs);
         return r;

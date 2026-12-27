@@ -47,8 +47,10 @@ object Ui {
     /** Edge-to-edge system bar insets + dark icons on light background (apply on the root view). */
     fun systemBars(a: Activity, root: View) {
         root.setOnApplyWindowInsetsListener { v, insets ->
-            val i = insets.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout())
-            v.setPadding(i.left, i.top, i.right, i.bottom)
+            if (Build.VERSION.SDK_INT >= 35) {
+                val i = insets.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout())
+                v.setPadding(i.left, i.top, i.right, i.bottom)
+            }
             insets
         }
         try {

@@ -1,4 +1,4 @@
-// MCP stdio server: bridge to the DSH Mobile app's local device service (Shizuku shell, Termux, engine control).
+// MCP stdio server: bridge to the DSH Mobile app's local device service (local ADB shell first, Termux, engine control).
 // The app exposes 127.0.0.1:38472 guarded by files/device-bridge.token.
 import readline from 'node:readline'
 import fs from 'node:fs'
@@ -32,7 +32,7 @@ const TOOLS = [
     inputSchema: { type: 'object', properties: {} } },
   { name: 'shizuku_request_permission', description: 'Ask Shizuku to show its permission dialog for this app (the user must tap Allow once).',
     inputSchema: { type: 'object', properties: {} } },
-  { name: 'shizuku_shell', description: 'Run a shell command with shell (uid 2000) privileges through Shizuku. Equivalent to the previous app adb_shell/Sizuku shell.',
+  { name: 'shizuku_shell', description: 'Run a shell command with shell (uid 2000) privileges via the device bridge: embedded local ADB first, Shizuku only as fallback when local ADB is unavailable.',
     inputSchema: { type: 'object', properties: { command: { type: 'string' }, timeoutMs: { type: 'number' } }, required: ['command'] } },
   { name: 'termux_run', description: 'Run a command in the Termux environment (bash, cwd=Termux home or given path, timeout) via the shell bridge (run-as com.termux).',
     inputSchema: { type: 'object', properties: { command: { type: 'string' }, cwd: { type: 'string' }, timeoutMs: { type: 'number' } }, required: ['command'] } },
@@ -55,7 +55,7 @@ const TOOLS = [
   { name: 'a11y_back', description: 'Global back action (Accessibility).', inputSchema: { type: 'object', properties: {} } },
   { name: 'a11y_home', description: 'Global home action (Accessibility).', inputSchema: { type: 'object', properties: {} } },
   { name: 'a11y_open_settings', description: 'Open the Android Accessibility settings page to enable the DSH Mobile screen helper.', inputSchema: { type: 'object', properties: {} } },
-  { name: 'enable_accessibility', description: 'Enable the DSH Mobile Accessibility screen-helper automatically through Shizuku/ADB shell (writes secure enabled_accessibility_services + accessibility_enabled).', inputSchema: { type: 'object', properties: {} } },
+  { name: 'enable_accessibility', description: 'Enable the DSH Mobile Accessibility screen-helper automatically through local ADB first (Shizuku fallback only; writes secure enabled_accessibility_services + accessibility_enabled).', inputSchema: { type: 'object', properties: {} } },
 ]
 
 async function handleCall(name, args) {

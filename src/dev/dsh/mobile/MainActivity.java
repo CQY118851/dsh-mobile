@@ -91,6 +91,8 @@ public class MainActivity extends Activity {
     ArrayList<Uri> cameraUris = new ArrayList<Uri>();
     Uri currentCameraUri;
     DeviceBridge deviceBridge;
+    static DeviceBridge sharedBridge;
+    android.net.ConnectivityManager.NetworkCallback netCb;
     Dialog loginDialog;
     Dialog webDialog;
     WebView webDialogView;
@@ -105,7 +107,6 @@ public class MainActivity extends Activity {
     int autoRestarts = 0;
     long lastBackPress = 0;
     long lastAuthReload = 0;
-    volatile boolean githubVpnCheckRunning = false;
     View bgPreviewPanel;
     ImageView bgPreviewImage;
     Handler bgPreviewHandler;
@@ -334,7 +335,6 @@ public class MainActivity extends Activity {
         s.setAllowFileAccess(true);
         s.setAllowContentAccess(true);
         s.setMediaPlaybackRequiresUserGesture(false);
-        s.setMixedContentMode(WebSettings.MIXED_CONTENT_ALWAYS_ALLOW);
         s.setSupportMultipleWindows(true);
         s.setJavaScriptCanOpenWindowsAutomatically(true);
         s.setSupportZoom(false);
@@ -342,7 +342,7 @@ public class MainActivity extends Activity {
         s.setDisplayZoomControls(false);
         s.setUserAgentString(s.getUserAgentString() + " DSHMobile/1.0");
         web.setBackgroundColor(Color.WHITE);
-        try { WebView.setWebContentsDebuggingEnabled(true); } catch (Throwable t) {}
+        try { WebView.setWebContentsDebuggingEnabled((getApplicationInfo().flags & android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0); } catch (Throwable t) {}
         web.setWebViewClient(new WebViewClient() {
             @Override
             public void onPageFinished(WebView view, String url) {
@@ -469,8 +469,10 @@ public class MainActivity extends Activity {
         // Settings entry lives in the web sidebar now (injectSidebarSettings); no floating gear.
         root.setOnApplyWindowInsetsListener(new View.OnApplyWindowInsetsListener() {
             @Override public android.view.WindowInsets onApplyWindowInsets(View v, android.view.WindowInsets in) {
-                android.graphics.Insets i = in.getInsets(android.view.WindowInsets.Type.systemBars() | android.view.WindowInsets.Type.displayCutout());
-                v.setPadding(i.left, i.top, i.right, i.bottom);
+                if (android.os.Build.VERSION.SDK_INT >= 35) {
+                    android.graphics.Insets i = in.getInsets(android.view.WindowInsets.Type.systemBars() | android.view.WindowInsets.Type.displayCutout());
+                    v.setPadding(i.left, i.top, i.right, i.bottom);
+                }
                 return in;
             }
         });
@@ -488,25 +490,24 @@ public class MainActivity extends Activity {
 
         try { web.addJavascriptInterface(new LoginBridge(), "DSHMobile"); } catch (Throwable t) { dlog("addJavascriptInterface failed: " + t); }
 
-        deviceBridge = new DeviceBridge(this);
-        deviceBridge.initShizuku();
+        if (sharedBridge == null) {
+            sharedBridge = new DeviceBridge(this);
+            sharedBridge.initShizuku();
+        } else {
+            sharedBridge.app = this;
+        }
+        deviceBridge = sharedBridge;
         deviceBridge.start();
-        try {
-            startForegroundService(new Intent(this, EngineService.class));
-        try {
-            new Handler(Looper.getMainLooper()).postDelayed(new Runnable() { @Override public void run() {
-                try { checkGithubAndOpenVpn(); } catch (Throwable t) {}
-            } }, 15000);
-        } catch (Throwable t) {}
-        } catch (Throwable t) { Log.w(TAG, "start service: " + t); }
+        try { startForegroundService(new Intent(this, EngineService.class)); } catch (Throwable t) { Log.w(TAG, "start service: " + t); }
         startEngineThread();
         try {
             android.net.ConnectivityManager cm2 = (android.net.ConnectivityManager) getSystemService(CONNECTIVITY_SERVICE);
             if (cm2 != null) {
-                cm2.registerDefaultNetworkCallback(new android.net.ConnectivityManager.NetworkCallback() {
+                netCb = new android.net.ConnectivityManager.NetworkCallback() {
                     @Override public void onAvailable(android.net.Network network) { scheduleLanCheck(); }
                     @Override public void onLinkPropertiesChanged(android.net.Network network, android.net.LinkProperties lp) { scheduleLanCheck(); }
-                });
+                };
+                cm2.registerDefaultNetworkCallback(netCb);
             }
         } catch (Throwable t) { dlog("net callback failed " + t); }
         try {
@@ -529,51 +530,27 @@ public class MainActivity extends Activity {
         try {
             new Thread(new Runnable() { @Override public void run() {
                 try {
-                    if (!DshAccessibilityService.isRunning() && deviceBridge != null && deviceBridge.shizukuGranted()) {
+                    if (!DshAccessibilityService.isRunning() && deviceBridge != null) {
                         String r = deviceBridge.autoEnableAccessibility();
                         dlog("auto a11y: " + r);
                     }
                 } catch (Throwable t) {}
             } }, "dsh-a11y-auto").start();
         } catch (Throwable t) {}
-        try {
-            new Thread(new Runnable() { @Override public void run() {
-                try {
-                    Thread.sleep(4000);
-                    ensureAssistantDefault();
-                } catch (Throwable t) {}
-            } }, "dsh-assistant-auto").start();
-        } catch (Throwable t) {}
     }
 
-    String assistantShell(String cmd) {
-        String out = null;
-        try { if (deviceBridge != null) out = deviceBridge.runEmbeddedAdb(cmd, 10000); } catch (Throwable t) {}
+    /** Local ADB is the primary shell channel; Shizuku is only an optional fallback (other devices may lack it). */
+    String shellPreferAdb(String cmd, int timeoutMs) {
+        String adb = null;
+        try { if (deviceBridge != null) adb = deviceBridge.runEmbeddedAdb(cmd, timeoutMs); } catch (Throwable t) {}
+        if (adb != null && !adb.contains("\"error\"") && adb.contains("\"code\":0")) return adb;
         try {
             if (deviceBridge != null && deviceBridge.shizukuGranted()) {
-                String s = deviceBridge.execViaShizuku(new String[]{"/system/bin/sh", "-c", cmd}, 10000);
-                if (s != null && s.length() > 0) out = s;
+                String s = deviceBridge.execViaShizuku(new String[]{"/system/bin/sh", "-c", cmd}, timeoutMs);
+                if (s != null && s.length() > 0) return s;
             }
         } catch (Throwable t) {}
-        return out;
-    }
-
-    /**
-     * A package update can reset secure voice_interaction_service back to MagicVoice while the
-     * ASSISTANT role holder stays dev.dsh.mobile. If the role is still ours and the secure setting
-     * was reset, restore DSH Mobile. If the user chooses another assistant, the role holder changes
-     * and we leave it alone.
-     */
-    void ensureAssistantDefault() {
-        try {
-            if (deviceBridge == null) return;
-            String holders = assistantShell("cmd role get-role-holders android.app.role.ASSISTANT");
-            if (holders == null || !holders.contains("dev.dsh.mobile")) return;
-            String cur = assistantShell("settings get secure voice_interaction_service");
-            if (cur != null && cur.contains("DshVoiceInteractionService")) return;
-            String set = assistantShell("settings put secure voice_interaction_service dev.dsh.mobile/dev.dsh.mobile.DshVoiceInteractionService");
-            dlog("assistant auto-set: before=" + cur + " set=" + set);
-        } catch (Throwable t) {}
+        return adb;
     }
 
     /** Start shell that mirrors the official welcome page (brand + home/模式 + input box); the "starting" hint sits right under the input box. */
@@ -733,52 +710,6 @@ public class MainActivity extends Activity {
             return rootV;
         } catch (Throwable t) { return null; }
     }
-
-    /** Open iKuuuVPN (on the main display) only when GitHub is unreachable directly, then try to connect it. */
-    boolean githubReachable() {
-        java.net.HttpURLConnection c = null;
-        try {
-            c = (java.net.HttpURLConnection) new java.net.URL("https://api.github.com/").openConnection();
-            c.setConnectTimeout(5000);
-            c.setReadTimeout(5000);
-            c.setRequestMethod("HEAD");
-            int code = c.getResponseCode();
-            return code > 0 && code < 500;
-        } catch (Throwable t) { return false; }
-        finally { try { if (c != null) c.disconnect(); } catch (Throwable t) {} }
-    }
-
-    void checkGithubAndOpenVpn() {
-        if (githubVpnCheckRunning) return;
-        githubVpnCheckRunning = true;
-        new Thread(new Runnable() { @Override public void run() {
-            try {
-                boolean ok = githubReachable();
-                dlog("github reachable=" + ok);
-                if (ok) return;
-                try {
-                    Intent i = getPackageManager().getLaunchIntentForPackage("org.ikuuu.vpn");
-                    if (i == null) return;
-                    i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-                    try {
-                        android.app.ActivityOptions opts = android.app.ActivityOptions.makeBasic();
-                        opts.setLaunchDisplayId(0);
-                        startActivity(i, opts.toBundle());
-                    } catch (Throwable t2) { startActivity(i); }
-                    dlog("github unreachable -> opened VPN app");
-                    Thread.sleep(1800);
-                    try { String r1 = DshAccessibilityService.tapText("点击连接"); dlog("vpn tap1 " + r1); } catch (Throwable t3) {}
-                    Thread.sleep(1500);
-                    try { String r2 = DshAccessibilityService.tapXYResult(609, 720); dlog("vpn tap2 " + r2); } catch (Throwable t4) {}
-                    Thread.sleep(6000);
-                    dlog("after VPN attempt github reachable=" + githubReachable());
-                } catch (Throwable t) { dlog("open vpn failed " + t); }
-            } catch (Throwable t) { dlog("checkGithubAndOpenVpn err " + t); }
-            finally { githubVpnCheckRunning = false; }
-        } }, "dsh-gh-vpn").start();
-    }
-
-    void ensureGithubConnection() { checkGithubAndOpenVpn(); }
 
     /** If the WebView landed on dsh web's "authentication required" page (stale token URL), reload the current engine URL. */
     void checkAuthErrorAndReload(final WebView v) {
@@ -962,15 +893,12 @@ public class MainActivity extends Activity {
             + "}catch(e){}})()";
         v.evaluateJavascript(js, null);
     }
-    /** Run an input command on the virtual display: prefer Shizuku when granted, fall back to the embedded wireless ADB. */
+    /** Run an input command on the virtual display: local ADB first, Shizuku only as fallback. */
     void runInput(String cmd) {
         try {
             if (deviceBridge == null) return;
-            boolean usedShizuku = false;
-            try { usedShizuku = deviceBridge.shizukuGranted(); } catch (Throwable t) {}
-            if (usedShizuku) deviceBridge.execViaShizuku(new String[]{"/system/bin/sh", "-c", cmd}, 8000);
-            else deviceBridge.runEmbeddedAdb(cmd, 8000);
-            dlog("runInput " + (usedShizuku ? "shizuku " : "embedded ") + cmd);
+            shellPreferAdb(cmd, 8000);
+            dlog("runInput(adb-first) " + cmd);
         } catch (Throwable t) { dlog("runInput err " + t); }
     }
 
@@ -1052,7 +980,7 @@ public class MainActivity extends Activity {
         try {
             new AlertDialog.Builder(this)
                 .setTitle("欢迎使用 DSH Mobile")
-                .setMessage("建议完成这几项，体验更完整：\n① 允许通知（引擎常驻通知）\n② 关闭电池优化（后台保活、启动更快）\n③ 给 Shizuku 授权（手机 shell / Termux，可选；不授权也可用 ADB 通道）\n④ 保持「无线调试」开启（ADB 操控通道）\n⑤ 可选：开启「无障碍屏幕助手」（AI 读屏/点按，设置→手机权限）\n\n以后可在右上角 ⚙ →「设置」里随时调整。")
+                .setMessage("建议完成这几项，体验更完整：\n① 允许通知（引擎常驻通知）\n② 关闭电池优化（后台保活、启动更快）\n③ 保持「无线调试」开启（优先使用本地 ADB 操控通道）\n④ 可选：给 Shizuku 授权（仅作本地 ADB 不可用时的兜底）\n⑤ 可选：开启「无障碍屏幕助手」（AI 读屏/点按，设置→手机权限）\n\n以后可打开侧栏，点底部「设置」进入原生设置。")
                 .setPositiveButton("去设置", new DialogInterface.OnClickListener() {
                     @Override public void onClick(DialogInterface d, int w) { startActivity(new Intent(MainActivity.this, SettingsActivity.class)); }
                 })
@@ -1074,6 +1002,14 @@ public class MainActivity extends Activity {
     @Override
     protected void onDestroy() {
         if (current == this) current = null;
+        try {
+            if (netCb != null) {
+                android.net.ConnectivityManager cm = (android.net.ConnectivityManager) getSystemService(CONNECTIVITY_SERVICE);
+                if (cm != null) cm.unregisterNetworkCallback(netCb);
+                netCb = null;
+            }
+        } catch (Throwable t) {}
+        try { if (loginDialog != null && loginDialog.isShowing()) loginDialog.dismiss(); } catch (Throwable t) {}
         super.onDestroy();
     }
 
@@ -1136,20 +1072,8 @@ public class MainActivity extends Activity {
                                             disp = myDisplayId;
                                             Thread.sleep(320);
                                             String cmdTap = "input -d " + disp + " tap " + tx + " " + ty;
-                                            boolean usedShizuku = false;
-                                            try { usedShizuku = deviceBridge != null && deviceBridge.shizukuGranted(); } catch (Throwable t) {}
-                                            if (usedShizuku) {
-                                                deviceBridge.execViaShizuku(new String[]{"/system/bin/sh", "-c", cmdTap}, 8000);
-                                            } else if (deviceBridge != null) {
-                                                deviceBridge.runEmbeddedAdb(cmdTap, 8000);
-                                            }
-                                            Thread.sleep(280);
-                                            if (usedShizuku) {
-                                                deviceBridge.execViaShizuku(new String[]{"/system/bin/sh", "-c", cmdTap}, 8000);
-                                            } else if (deviceBridge != null) {
-                                                deviceBridge.runEmbeddedAdb(cmdTap, 8000);
-                                            }
-                                            dlog("handleBack tap(" + (usedShizuku ? "shizuku" : "embedded") + ") " + tx + "," + ty + " disp=" + disp + " myDisp=" + myDisplayId);
+                                            shellPreferAdb(cmdTap, 8000);
+                                            dlog("handleBack tap(adb-first) " + tx + "," + ty + " disp=" + disp + " myDisp=" + myDisplayId);
                                             Thread.sleep(1200);
                                             runOnUiThread(new Runnable() { @Override public void run() {
                                                 evalHomePage(new Runnable() { @Override public void run() { } }, new Runnable() { @Override public void run() {
@@ -1532,7 +1456,7 @@ public class MainActivity extends Activity {
         sb.append("设备桥 HTTP: http://127.0.0.1:38472/（令牌 files/device-bridge.token）\n");
         sb.append("引擎端口: ").append(PORT).append("；引擎 PID: ").append(engine != null ? pidOf(engine) : -1).append("\n");
         sb.append("ADB 无线通道: mcp-adb 工具（adb_shell / adb_input 等，保持无线调试开启）\n");
-        sb.append("Termux: 通过 Shizuku shell 或 ADB 通道 run-as com.termux 调用\n");
+        sb.append("Termux: 通过本地 ADB 通道 run-as com.termux 调用（Shizuku 仅兜底）\n");
         sb.append("相机/相册: 对话输入框附件按钮→拍照（可连续多张）/多选文件\n");
         sb.append("系统提示词: 对话中说“把系统提示词改成…”即可（工具 set_system_prompt）");
         new AlertDialog.Builder(this).setTitle("能力与连接状态").setMessage(sb.toString()).setPositiveButton("确定", null).show();
@@ -1607,7 +1531,7 @@ public class MainActivity extends Activity {
                 + "界面: DeepSeek Harness 官方 Web UI（手机竖屏自适应；平板/横屏自动桌面布局）\n"
                 + "引擎: 本地 127.0.0.1:38471 + 内置 WebView\n"
                 + "设备桥: 本地 127.0.0.1:38472（令牌保护）\n"
-                + "工具: MCP device（Shizuku/Termux/提示词/重启/日志）+ adb（无线调试）+ memory + thinking\n"
+                + "工具: MCP adb（本地 ADB，优先）+ MCP device（ADB/Termux/提示词/重启/日志；Shizuku 仅兜底）+ memory + thinking\n"
                 + "数据: files/dsh-home（AGENTS / skills / memory / sessions 已从旧 DSH 迁移）";
         new AlertDialog.Builder(this).setTitle("关于 DSH Mobile").setMessage(about).setPositiveButton("确定", null).show();
     }
@@ -1797,22 +1721,26 @@ public class MainActivity extends Activity {
         setStatus("正在重新解压官方引擎（约 30-60 秒）…");
         Thread t = new Thread(new Runnable() {
             @Override public void run() {
+                EngineService.restarting = true;
                 try {
                     engineStopping = true;
-                    try { if (engine != null) engine.destroy(); } catch (Throwable x) {}
-                    Thread.sleep(600);
+                    killEngineProcesses();
+                    waitPortClosed(6000);
                     File engineDir = new File(filesDir, "engine");
                     deleteTree(engineDir);
                     unzip(getAssets().open("engine.zip"), engineDir);
                     writeText(new File(engineDir, ".extracted"), "1");
+                    try { logFile(MainActivity.this).delete(); } catch (Throwable x) {}
                     engineStopping = false;
                     autoRestarts = 0;
+                    clearRestartFlagWhenReady();
                     runEngine();
                     runOnUiThread(new Runnable() { @Override public void run() {
                         Toast.makeText(MainActivity.this, "引擎已重新解压并重启", Toast.LENGTH_SHORT).show();
                     } });
                 } catch (Throwable ex) {
                     engineStopping = false;
+                    EngineService.restarting = false;
                     setStatus("引擎修复失败：" + ex);
                 }
             }
@@ -2355,12 +2283,69 @@ public class MainActivity extends Activity {
         setStatus("正在重启引擎…");
         engineStopping = true;
         Thread t = new Thread(new Runnable() { @Override public void run() {
-            try { if (engine != null) { engine.destroy(); } } catch (Throwable x) {}
-            try { Thread.sleep(700); } catch (InterruptedException ie) {}
-            autoRestarts = 0;
-            engineStopping = false;
-            runEngine();
+            EngineService.restarting = true;
+            try {
+                killEngineProcesses();
+                waitPortClosed(6000);
+                try { engine = null; } catch (Throwable x) {}
+                try { logFile(MainActivity.this).delete(); } catch (Throwable x) {}
+                autoRestarts = 0;
+                engineStopping = false;
+                clearRestartFlagWhenReady();
+                runEngine();
+            } catch (Throwable x) {
+                engineStopping = false;
+                EngineService.restarting = false;
+                setStatus("重启引擎失败：" + x);
+            }
         } }, "dsh-restart");
+        t.setDaemon(true);
+        t.start();
+    }
+
+    /** Kill the local engine whether this Activity started it or EngineService did. */
+    void killEngineProcesses() {
+        try { if (engine != null) engine.destroy(); } catch (Throwable t) {}
+        try {
+            File[] ds = new File("/proc").listFiles();
+            if (ds != null) for (File d : ds) {
+                String n = d.getName();
+                if (!n.matches("[0-9]+")) continue;
+                int pid = Integer.parseInt(n);
+                if (pid == android.os.Process.myPid()) continue;
+                try {
+                    String cmd = readText(new File(d, "cmdline"));
+                    if (cmd != null && cmd.contains("node_modules/@deepseek-ai/dsh/lib/bin.js")
+                            && cmd.contains("--profile") && cmd.contains("web")) {
+                        android.os.Process.killProcess(pid);
+                        dlog("engine kill pid " + pid);
+                    }
+                } catch (Throwable t) {}
+            }
+        } catch (Throwable t) {}
+    }
+
+    boolean waitPortClosed(long ms) {
+        long end = System.currentTimeMillis() + ms;
+        while (System.currentTimeMillis() < end) {
+            if (!portOpen(PORT)) return true;
+            try { Thread.sleep(150); } catch (InterruptedException ie) { break; }
+        }
+        return !portOpen(PORT);
+    }
+
+    /** Release the watchdog hold only after the replacement engine is accepting connections (or timeout). */
+    void clearRestartFlagWhenReady() {
+        Thread t = new Thread(new Runnable() { @Override public void run() {
+            try {
+                long end = System.currentTimeMillis() + 60000;
+                while (System.currentTimeMillis() < end) {
+                    if (portOpen(PORT)) break;
+                    try { Thread.sleep(250); } catch (InterruptedException ie) { break; }
+                }
+            } catch (Throwable t) {}
+            EngineService.restarting = false;
+        } }, "dsh-restart-flag");
         t.setDaemon(true);
         t.start();
     }
@@ -2404,6 +2389,7 @@ public class MainActivity extends Activity {
             File tmNode = new File(nativeDir, "libnodejs.so");
             String nodeExe = (tmNode.exists() ? tmNode : new File(nativeDir, "libdshnode.so")).getAbsolutePath();
             linkTool(binDir, "node", new File(nodeExe));
+            linkTool(binDir, "llama-mtmd-cli", new File(nativeDir, "libllama_mtmd_cli.so"));
             linkTool(binDir, "rg", new File(nativeDir, "librg.so"));
             // Git + bash + less come from Termux binaries renamed to lib*.so in the APK and
             // symlinked here so the engine's PATH can run them.
@@ -2503,7 +2489,7 @@ public class MainActivity extends Activity {
             env.put("DSH_ANDROID_PACKAGE", getPackageName());
             env.put("DSH_ANDROID_LOCALE", java.util.Locale.getDefault().toLanguageTag());
             env.put("DSH_TELEMETRY_DISABLED", "1");
-            // The user explicitly wants Shizuku / device-bridge / background-screen / Termux /
+            // The user explicitly wants local ADB / device-bridge / background-screen / Termux /
             // workspace-permission operations to run without approval popups.
             env.put("DSH_PERMISSION_MODE", "danger-full-access");
             env.put("NODE_COMPILE_CACHE", compileCache.getAbsolutePath());

@@ -23,6 +23,9 @@ import java.util.regex.Pattern
  */
 class EngineService : Service() {
 
+    @Volatile
+    private var offlineAgent: Process? = null
+
     override fun onCreate() {
         super.onCreate()
         createChannel()
@@ -44,6 +47,7 @@ class EngineService : Service() {
         if (auto) {
             Thread({ try { ensureEngine() } catch (t: Throwable) {} }, "dsh-service-engine").start()
         }
+        ensureOfflineAgent()
         startWatchdog()
         return START_STICKY
     }
@@ -57,7 +61,8 @@ class EngineService : Service() {
             while (true) {
                 try { Thread.sleep(20000) } catch (t: Throwable) { return@Thread }
                 try {
-                    if (!portOpen(PORT) && !starting) {
+                    ensureOfflineAgent()
+                    if (!portOpen(PORT) && !starting && !restarting) {
                         val log = File(getExternalFilesDir(null) ?: filesDir, "engine.log")
                         val fresh = log.exists() && System.currentTimeMillis() - log.lastModified() < 20000
                         if (MainActivity.current == null || !fresh) ensureEngine()
@@ -67,9 +72,53 @@ class EngineService : Service() {
         }, "dsh-engine-watchdog").apply { isDaemon = true }.start()
     }
 
+    /** 轻量断网保护智能体：只做本地快照，不加载 1B 模型、不做推理。 */
+    @Synchronized
+    private fun ensureOfflineAgent() {
+        try {
+            val existing = offlineAgent
+            if (existing != null) {
+                try { if (existing.isAlive) return } catch (t: Throwable) {}
+            }
+            val nativeDir = applicationInfo.nativeLibraryDir
+            val node = File(nativeDir, "libnodejs.so")
+            val homeDir = File(filesDir, "home")
+            val dshHome = File(filesDir, "dsh-home")
+            val script = File(dshHome, "offline-agent/index.mjs")
+            if (!node.exists() || !script.exists()) return
+            val binDir = File(filesDir, "bin")
+            val cacheTmp = File(filesDir, "cache/tmp")
+            cacheTmp.mkdirs()
+            val log = File(getExternalFilesDir(null) ?: filesDir, "offline-agent-process.log")
+            val pb = ProcessBuilder(node.absolutePath, script.absolutePath)
+            pb.directory(homeDir)
+            pb.redirectErrorStream(true)
+            pb.redirectOutput(ProcessBuilder.Redirect.appendTo(log))
+            val env = pb.environment()
+            env["HOME"] = homeDir.absolutePath
+            env["DSH_HOME"] = dshHome.absolutePath
+            env["LD_LIBRARY_PATH"] = nativeDir
+            env["PATH"] = binDir.absolutePath + ":/system/bin:/system/xbin"
+            env["TMPDIR"] = cacheTmp.absolutePath
+            env["TZ"] = "Asia/Shanghai"
+            env["GIT_EXEC_PATH"] = File(filesDir, "git-core").absolutePath
+            env["GIT_TERMINAL_PROMPT"] = "0"
+            val ca = File(filesDir, "certs/android-ca.pem")
+            if (ca.exists()) env["NODE_EXTRA_CA_CERTS"] = ca.absolutePath
+            offlineAgent = pb.start()
+        } catch (t: Throwable) {
+        }
+    }
+
+    override fun onDestroy() {
+        try { offlineAgent?.destroy() } catch (t: Throwable) {}
+        offlineAgent = null
+        super.onDestroy()
+    }
+
     fun ensureEngine() {
         try {
-            if (starting || portOpen(PORT)) return
+            if (starting || restarting || portOpen(PORT)) return
             val filesDir = filesDir
             val ext = getExternalFilesDir(null)
             val log = File(ext ?: filesDir, "engine.log")
@@ -90,6 +139,7 @@ class EngineService : Service() {
                 val tmNode = File(nativeDir, "libnodejs.so")
                 val nodeExe = (if (tmNode.exists()) tmNode else File(nativeDir, "libdshnode.so")).absolutePath
                 linkTool(binDir, "node", File(nodeExe))
+                linkTool(binDir, "llama-mtmd-cli", File(nativeDir, "libllama_mtmd_cli.so"))
                 linkTool(binDir, "rg", File(nativeDir, "librg.so"))
                 linkTool(binDir, "bash", File(nativeDir, "libbash.so"))
                 linkTool(binDir, "sh", File(nativeDir, "libbash.so"))
@@ -203,6 +253,10 @@ class EngineService : Service() {
         const val PORT = 38471
         @Volatile
         var starting = false
+        /** Set while the Activity is deliberately killing/replacing the engine, so the watchdog stays out of the way. */
+        @Volatile
+        @JvmField
+        var restarting = false
         @Volatile
         private var watchdogStarted = false
 

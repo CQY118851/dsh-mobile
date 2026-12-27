@@ -80,8 +80,10 @@ public class VscreenMirrorActivity extends Activity {
         root.setBackgroundColor(C_BG);
         root.setOnApplyWindowInsetsListener(new View.OnApplyWindowInsetsListener() {
             @Override public WindowInsets onApplyWindowInsets(View v, WindowInsets in) {
-                android.graphics.Insets i = in.getInsets(WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout());
-                v.setPadding(i.left, i.top, i.right, i.bottom);
+                if (Build.VERSION.SDK_INT >= 35) {
+                    android.graphics.Insets i = in.getInsets(WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout());
+                    v.setPadding(i.left, i.top, i.right, i.bottom);
+                }
                 return in;
             }
         });
@@ -251,10 +253,7 @@ public class VscreenMirrorActivity extends Activity {
                     try {
                         MainActivity m = MainActivity.current;
                         if (m == null || m.deviceBridge == null) return;
-                        boolean sh = false;
-                        try { sh = m.deviceBridge.shizukuGranted(); } catch (Throwable t) {}
-                        if (sh) m.deviceBridge.execViaShizuku(new String[]{"/system/bin/sh", "-c", cmd}, 8000);
-                        else m.deviceBridge.runEmbeddedAdb(cmd, 8000);
+                        m.shellPreferAdb(cmd, 8000);
                     } catch (Throwable t) {}
                 }
             });
