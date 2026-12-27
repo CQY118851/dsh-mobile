@@ -22,6 +22,8 @@ src/dev/dsh/mobile/         # Kotlin + Java 源码
 res/                        # 图标、无障碍配置等
 libs-java/                  # Shizuku API jar
 device-bridge/index.mjs     # 手机设备桥 MCP 服务器（Node）
+self-bridge/index.mjs       # 自改造端口 MCP 服务器（127.0.0.1:38473；exec/read/write/list/info/restart）
+self-bridge/self.mjs        # 自改造端口命令行客户端
 selfdev/                    # 自更新脚本（检查官方更新 / 重建引擎）
 engine-patches/             # 本应用对官方 dsh 引擎的 Android 兼容补丁（可重复应用）
 build-official-engine.mjs   # 从官方 dsh 包构建 Android 引擎 zip
@@ -59,6 +61,7 @@ Android 10+ 的 W^X 限制不允许 App 执行私有数据目录（`files/`）�
 - 系统提示词可编辑（写 cordis.patch.yml 的 personaPrefix 并自动备份）；配置导出/导入；会话模式、思考显示（展开思考 / 中文思考）。
 - 设备能力：内嵌无线 ADB（基于 adb 配对密钥，经 adb-cli.mjs）、Shizuku 回退、无障碍服务、Termux run-as、虚拟屏（VirtualScreenRunner）、局域网访问开关。
 - 终端工具链：App 内 `bash` / `git` / `less` 可直接使用（`git init/commit/clone https` 已验证）；git 全局身份、HTTPS CA、credential.helper=store 已配置，可读写 GitHub 仓库。
+- 自改造端口：`self-bridge` 在 127.0.0.1:38473 提供本机 HTTP + MCP（`mcp__self__self_info/self_exec/self_read/self_write/self_list/self_restart_engine`），可用 App uid 的 bash 随时改配置、改源码、改引擎、构建并安装自己；`node ~/self.mjs ...` 为命令行客户端。
 
 ## 备注
 
@@ -72,6 +75,7 @@ Android 10+ 的 W^X 限制不允许 App 执行私有数据目录（`files/`）�
 - 终端工具链落地：APK 内置 Termux bash 5.2 / git 2.98 / less，`files/bin` 符号链接 + `GIT_*` 环境；环境面板不再报 `git not found`，Agent 的 bash 工具恢复可用。
 - 引擎补丁固化到 `engine-patches/`：会话尚未创建时的图片上传自动建会话、attachment 硬链接失败回退复制 + 目录 fsync 容错、flock 纯 JS、会话 JSONL 链接失败回退 rename。
 - 修正 README 与仓库实际结构不一致之处（Kotlin 文件名、目录布局、原生库清单）。
+- 新增自改造端口 `self-bridge`（38473）与客户端 `self.mjs`：MCP/HTTP 提供 self_info/exec/read/write/list/restart-engine；已在 profile 加 `mcp-self` 行（引擎重启后随引擎启动），技能 `self-modify` 记录改造流程。
 
 ## 更新记录（2026-12-25 晚）
 
