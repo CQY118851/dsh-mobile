@@ -107,7 +107,8 @@ public class VirtualScreenRunner {
                     updateLatestFrame(reader);
                     nextFramePoll = now + 700;
                 }
-                if (now >= nextLive && previewFrame != null) {
+                if (now >= nextLive && lastFrame != null) {
+                    previewFrame = makePreview(lastFrame);
                     writeLiveJpeg();
                     nextLive = now + 1200;
                 }
@@ -176,16 +177,8 @@ public class VirtualScreenRunner {
         }
         if (img != null) {
             try {
-                Image.Plane[] planes = img.getPlanes();
-                ByteBuffer buf = planes[0].getBuffer();
-                int pixelStride = planes[0].getPixelStride();
-                int rowStride = planes[0].getRowStride();
-                int iw = img.getWidth(), ih = img.getHeight();
-                int rowPadding = rowStride - pixelStride * iw;
-                Bitmap bmp = Bitmap.createBitmap(iw + rowPadding / pixelStride, ih, Bitmap.Config.ARGB_8888);
-                bmp.copyPixelsFromBuffer(buf);
-                lastFrame = Bitmap.createBitmap(bmp, 0, 0, iw, ih);
-                previewFrame = makePreview(lastFrame);
+                Bitmap frame = frameBitmap(img);
+                if (frame != null) lastFrame = frame;
                 try { img.close(); } catch (Throwable t2) {}
             } catch (Throwable t) {
                 try { img.close(); } catch (Throwable t2) {}
@@ -208,19 +201,29 @@ public class VirtualScreenRunner {
         try { img = reader.acquireLatestImage(); } catch (Throwable t) {}
         if (img == null) return;
         try {
-            Image.Plane[] planes = img.getPlanes();
-            ByteBuffer buf = planes[0].getBuffer();
-            int pixelStride = planes[0].getPixelStride();
-            int rowStride = planes[0].getRowStride();
-            int iw = img.getWidth(), ih = img.getHeight();
-            int rowPadding = rowStride - pixelStride * iw;
-            Bitmap bmp = Bitmap.createBitmap(iw + rowPadding / pixelStride, ih, Bitmap.Config.ARGB_8888);
-            bmp.copyPixelsFromBuffer(buf);
-            lastFrame = Bitmap.createBitmap(bmp, 0, 0, iw, ih);
-            previewFrame = makePreview(lastFrame);
+            Bitmap frame = frameBitmap(img);
+            if (frame != null) lastFrame = frame;
         } catch (Throwable t) {
         } finally {
             try { img.close(); } catch (Throwable t2) {}
+        }
+    }
+
+    /** Convert an RGBA Image into a tightly packed Bitmap, avoiding a second copy when there is no row padding. */
+    static Bitmap frameBitmap(Image img) {
+        Image.Plane[] planes = img.getPlanes();
+        ByteBuffer buf = planes[0].getBuffer();
+        int pixelStride = planes[0].getPixelStride();
+        int rowStride = planes[0].getRowStride();
+        int iw = img.getWidth(), ih = img.getHeight();
+        int rowPadding = rowStride - pixelStride * iw;
+        Bitmap raw = Bitmap.createBitmap(iw + rowPadding / pixelStride, ih, Bitmap.Config.ARGB_8888);
+        raw.copyPixelsFromBuffer(buf);
+        if (rowPadding <= 0) return raw;
+        try {
+            return Bitmap.createBitmap(raw, 0, 0, iw, ih);
+        } finally {
+            raw.recycle();
         }
     }
 

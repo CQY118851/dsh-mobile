@@ -8,13 +8,34 @@ import java.io.File;
 
 /** Session-to-background-display registry written by the ADB MCP server. */
 public class VscreenRegistry {
-    static JSONObject read(Context ctx) {
+    private static File cachedFile;
+    private static long cachedMtime = Long.MIN_VALUE;
+    private static long cachedLength = -1;
+    private static JSONObject cachedRoot;
+
+    static synchronized JSONObject read(Context ctx) {
         try {
             File f = new File(ctx.getFilesDir(), "vscreen-sessions.json");
-            if (!f.exists()) return null;
+            if (!f.exists()) {
+                cachedFile = f;
+                cachedMtime = -1;
+                cachedLength = -1;
+                cachedRoot = null;
+                return null;
+            }
+            long mtime = f.lastModified();
+            long length = f.length();
+            if (cachedRoot != null && f.equals(cachedFile) && mtime == cachedMtime && length == cachedLength) {
+                return cachedRoot;
+            }
             String s = MainActivity.readText(f);
             if (s == null || s.isEmpty()) return null;
-            return new JSONObject(s);
+            JSONObject parsed = new JSONObject(s);
+            cachedFile = f;
+            cachedMtime = mtime;
+            cachedLength = length;
+            cachedRoot = parsed;
+            return parsed;
         } catch (Throwable t) {
             return null;
         }

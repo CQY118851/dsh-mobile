@@ -55,6 +55,8 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.zip.ZipEntry;
@@ -111,7 +113,9 @@ public class MainActivity extends Activity {
     View bgPreviewPanel;
     ImageView bgPreviewImage;
     Handler bgPreviewHandler;
+    ExecutorService bgPreviewDecode;
     boolean bgPreviewPolling = false;
+    volatile boolean bgPreviewDecodeBusy = false;
     volatile long bgPreviewLastMtime = -1L;
     volatile String activeSessionId = "";
     volatile String bgPreviewLoadedSession = "";
@@ -243,6 +247,15 @@ public class MainActivity extends Activity {
             bgPreviewPanel = panel;
             bgPreviewImage = iv;
             bgPreviewHandler = new Handler(Looper.getMainLooper());
+            if (bgPreviewDecode == null) {
+                bgPreviewDecode = Executors.newSingleThreadExecutor(new java.util.concurrent.ThreadFactory() {
+                    @Override public Thread newThread(Runnable r) {
+                        Thread t = new Thread(r, "dsh-bg-preview-decode");
+                        t.setDaemon(true);
+                        return t;
+                    }
+                });
+            }
             root.post(new Runnable() {
                 @Override public void run() {
                     try {
@@ -284,21 +297,60 @@ public class MainActivity extends Activity {
                     bgPreviewLoadedSession = sid;
                     bgPreviewLoadedLive = live;
                     bgPreviewLastMtime = -1L;
+                    if (bgPreviewImage != null) bgPreviewImage.setImageDrawable(null);
+                    if (bgPreviewPanel != null) bgPreviewPanel.setVisibility(View.GONE);
                 }
                 File f = live.isEmpty() ? null : new File(live);
                 long now = System.currentTimeMillis();
                 boolean fresh = f != null && f.exists() && now - f.lastModified() < 6000;
                 if (fresh) {
-                    long lm = f.lastModified();
-                    if (lm != bgPreviewLastMtime && bgPreviewImage != null) {
-                        android.graphics.Bitmap bmp = android.graphics.BitmapFactory.decodeFile(f.getAbsolutePath());
-                        if (bmp != null) {
-                            bgPreviewImage.setImageBitmap(bmp);
-                            bgPreviewLastMtime = lm;
+                    final long lm = f.lastModified();
+                    if (lm != bgPreviewLastMtime && !bgPreviewDecodeBusy
+                            && bgPreviewDecode != null && bgPreviewImage != null) {
+                        bgPreviewDecodeBusy = true;
+                        final String wantSid = sid;
+                        final String wantLive = live;
+                        final long wantMtime = lm;
+                        final String path = f.getAbsolutePath();
+                        try {
+                            bgPreviewDecode.execute(new Runnable() {
+                                @Override public void run() {
+                                    android.graphics.Bitmap bmp = null;
+                                    try {
+                                        android.graphics.BitmapFactory.Options o = new android.graphics.BitmapFactory.Options();
+                                        o.inSampleSize = 2;
+                                        bmp = android.graphics.BitmapFactory.decodeFile(path, o);
+                                    } catch (Throwable t) {}
+                                    final android.graphics.Bitmap done = bmp;
+                                    if (bgPreviewHandler != null) {
+                                        bgPreviewHandler.post(new Runnable() {
+                                            @Override public void run() {
+                                                bgPreviewDecodeBusy = false;
+                                                boolean stale = !bgPreviewPolling
+                                                        || !wantSid.equals(activeSessionId)
+                                                        || !wantLive.equals(bgPreviewLoadedLive);
+                                                if (stale) {
+                                                    if (done != null) done.recycle();
+                                                    return;
+                                                }
+                                                if (done != null && bgPreviewImage != null) {
+                                                    bgPreviewImage.setImageBitmap(done);
+                                                    bgPreviewLastMtime = wantMtime;
+                                                    if (bgPreviewPanel != null) bgPreviewPanel.setVisibility(View.VISIBLE);
+                                                } else {
+                                                    bgPreviewLastMtime = -1L;
+                                                }
+                                            }
+                                        });
+                                    }
+                                }
+                            });
+                        } catch (Throwable t) {
+                            bgPreviewDecodeBusy = false;
                         }
                     }
-                    if (bgPreviewPanel != null && bgPreviewPanel.getVisibility() != View.VISIBLE) bgPreviewPanel.setVisibility(View.VISIBLE);
                 } else {
+                    bgPreviewLastMtime = -1L;
                     if (bgPreviewPanel != null && bgPreviewPanel.getVisibility() == View.VISIBLE) bgPreviewPanel.setVisibility(View.GONE);
                 }
             } catch (Throwable t) {}
@@ -1020,6 +1072,8 @@ public class MainActivity extends Activity {
     @Override
     protected void onDestroy() {
         if (current == this) current = null;
+        try { stopBgPreviewPolling(); } catch (Throwable t) {}
+        try { if (bgPreviewDecode != null) bgPreviewDecode.shutdownNow(); } catch (Throwable t) {}
         try {
             if (netCb != null) {
                 android.net.ConnectivityManager cm = (android.net.ConnectivityManager) getSystemService(CONNECTIVITY_SERVICE);
@@ -2721,9 +2775,6 @@ public class MainActivity extends Activity {
             env.put("NODE_COMPILE_CACHE", compileCache.getAbsolutePath());
             env.put("NARB_DISABLE_NATIVE_CACHE", "1");
             env.put("LANG", "C.UTF-8");
-            File ccDir = new File(filesDir, "cache/node-compile-cache");
-            ccDir.mkdirs();
-            env.put("NODE_COMPILE_CACHE", ccDir.getAbsolutePath());
             env.put("NODE_OPTIONS", "--max-old-space-size=768 --network-family-autoselection-attempt-timeout=1500");
             File caFile = new File(filesDir, "certs/android-ca.pem");
             if (caFile.exists()) env.put("NODE_EXTRA_CA_CERTS", caFile.getAbsolutePath());

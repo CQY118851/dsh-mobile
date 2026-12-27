@@ -51,9 +51,17 @@ public class VscreenMirrorActivity extends Activity {
     String sessionId = "";
     int dw = 720, dh = 1600;
     long lastFrameMtime = -1;
+    volatile boolean decodeBusy = false;
     float downX, downY;
     long downTime;
     final ExecutorService exec = Executors.newSingleThreadExecutor();
+    final ExecutorService decodeExec = Executors.newSingleThreadExecutor(new java.util.concurrent.ThreadFactory() {
+        @Override public Thread newThread(Runnable r) {
+            Thread t = new Thread(r, "dsh-mirror-decode");
+            t.setDaemon(true);
+            return t;
+        }
+    });
 
     float dp(float v) {
         return TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, v, getResources().getDisplayMetrics());
@@ -228,17 +236,17 @@ public class VscreenMirrorActivity extends Activity {
         return new float[]{dx, dy};
     }
 
-    void readMeta() {
+    JSONObject readMeta() {
         try {
             JSONObject entry = VscreenRegistry.entry(this, sessionId);
-            if (entry == null) { displayId = -1; return; }
-            int id = entry.optInt("displayId", -1);
+            if (entry == null) { displayId = -1; lastFrameMtime = -1; return null; }
+            displayId = entry.optInt("displayId", -1);
             int w = entry.optInt("width", 720);
             int h = entry.optInt("height", 1600);
-            if (id >= 0) displayId = id;
             if (w > 0) dw = w;
             if (h > 0) dh = h;
-        } catch (Throwable t) {}
+            return entry;
+        } catch (Throwable t) { return null; }
     }
 
     void sendKey(String key) {
@@ -295,28 +303,54 @@ public class VscreenMirrorActivity extends Activity {
         @Override public void run() {
             if (!polling) return;
             try {
-                readMeta();
-                JSONObject entry = VscreenRegistry.entry(VscreenMirrorActivity.this, sessionId);
+                JSONObject entry = readMeta();
                 String live = entry == null ? "" : entry.optString("live", "");
                 File f = live.isEmpty() ? null : new File(live);
                 long now = System.currentTimeMillis();
                 boolean fresh = f != null && f.exists() && now - f.lastModified() < 6000;
                 if (fresh) {
-                    long lm = f.lastModified();
-                    if (lm != lastFrameMtime) {
-                        Bitmap bmp = BitmapFactory.decodeFile(f.getAbsolutePath());
-                        if (bmp != null) {
-                            image.setImageBitmap(bmp);
-                            lastFrameMtime = lm;
+                    final long lm = f.lastModified();
+                    if (lm != lastFrameMtime && !decodeBusy && image != null) {
+                        decodeBusy = true;
+                        final long wantMtime = lm;
+                        final String path = f.getAbsolutePath();
+                        try {
+                            decodeExec.execute(new Runnable() {
+                                @Override public void run() {
+                                    Bitmap bmp = null;
+                                    try { bmp = BitmapFactory.decodeFile(path); } catch (Throwable t) {}
+                                    final Bitmap done = bmp;
+                                    if (handler != null) {
+                                        handler.post(new Runnable() {
+                                            @Override public void run() {
+                                                decodeBusy = false;
+                                                if (!polling) {
+                                                    if (done != null) done.recycle();
+                                                    return;
+                                                }
+                                                if (done != null && image != null) {
+                                                    image.setImageBitmap(done);
+                                                    lastFrameMtime = wantMtime;
+                                                } else {
+                                                    lastFrameMtime = -1L;
+                                                }
+                                            }
+                                        });
+                                    }
+                                }
+                            });
+                        } catch (Throwable t) {
+                            decodeBusy = false;
                         }
                     }
                 } else {
                     displayId = -1;
+                    lastFrameMtime = -1;
                 }
                 if (displayId >= 0 && fresh) info.setText("显示 #" + displayId + " · 点按=触摸 · 滑动=拖动 · 返回对话不停止后台屏");
                 else info.setText("后台屏未运行或已停止");
             } catch (Throwable t) {}
-            try { handler.postDelayed(this, 300); } catch (Throwable t) {}
+            try { handler.postDelayed(this, 500); } catch (Throwable t) {}
         }
     };
 
@@ -342,6 +376,7 @@ public class VscreenMirrorActivity extends Activity {
         polling = false;
         try { handler.removeCallbacks(poll); } catch (Throwable t) {}
         try { exec.shutdownNow(); } catch (Throwable t) {}
+        try { decodeExec.shutdownNow(); } catch (Throwable t) {}
         super.onDestroy();
     }
 }

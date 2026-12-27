@@ -45,13 +45,14 @@ function git(args) {
 
 async function isOnline() {
   for (const url of ['https://api.deepseek.com/', 'https://www.baidu.com/']) {
+    const ac = new AbortController()
+    const timer = setTimeout(() => ac.abort(), 4000)
     try {
-      const ac = new AbortController()
-      const timer = setTimeout(() => ac.abort(), 4000)
       const r = await fetch(url, { method: 'HEAD', signal: ac.signal })
-      clearTimeout(timer)
       if (r && r.status) return true
-    } catch {}
+    } catch { } finally {
+      clearTimeout(timer)
+    }
   }
   return false
 }

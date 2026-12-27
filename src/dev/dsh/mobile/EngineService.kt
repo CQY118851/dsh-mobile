@@ -15,6 +15,7 @@ import java.net.InetSocketAddress
 import java.net.Socket
 import java.nio.charset.StandardCharsets
 import java.nio.file.Files
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.regex.Pattern
 
 /**
@@ -62,7 +63,7 @@ class EngineService : Service() {
                 try { Thread.sleep(20000) } catch (t: Throwable) { return@Thread }
                 try {
                     ensureOfflineAgent()
-                    if (!portOpen(PORT) && !starting && !restarting) {
+                    if (!portOpen(PORT) && !starting.get() && !restarting) {
                         val log = File(getExternalFilesDir(null) ?: filesDir, "engine.log")
                         val fresh = log.exists() && System.currentTimeMillis() - log.lastModified() < 20000
                         if (MainActivity.current == null || !fresh) ensureEngine()
@@ -117,8 +118,10 @@ class EngineService : Service() {
     }
 
     fun ensureEngine() {
+        if (portOpen(PORT)) return
+        if (!starting.compareAndSet(false, true)) return
         try {
-            if (starting || restarting || portOpen(PORT)) return
+            if (restarting || portOpen(PORT)) return
             val filesDir = filesDir
             val ext = getExternalFilesDir(null)
             val log = File(ext ?: filesDir, "engine.log")
@@ -128,8 +131,6 @@ class EngineService : Service() {
             if (log.exists() && System.currentTimeMillis() - log.lastModified() < 12000) return // the activity is probably starting it
             val engineDir = File(filesDir, "engine")
             if (!File(engineDir, "node_modules/@deepseek-ai/dsh/lib/bin.js").exists()) return
-            starting = true
-            try {
                 val realHome = File(filesDir, "home")
                 val homeDir = File(filesDir, "dsh-home")
                 val tmpDir = File(filesDir, "tmp")
@@ -196,6 +197,9 @@ class EngineService : Service() {
                 env["DSH_ANDROID_LOCALE"] = java.util.Locale.getDefault().toLanguageTag()
                 env["DSH_TELEMETRY_DISABLED"] = "1"
                 env["DSH_PERMISSION_MODE"] = "danger-full-access"
+                env["NODE_OPTIONS"] = "--max-old-space-size=768 --network-family-autoselection-attempt-timeout=1500"
+                env["NARB_DISABLE_NATIVE_CACHE"] = "1"
+                env["LANG"] = "C.UTF-8"
                 env["NODE_EXTRA_CA_CERTS"] = File(filesDir, "certs/android-ca.pem").absolutePath
                 env["GIT_EXEC_PATH"] = gitCore.absolutePath
                 env["GIT_TEMPLATE_DIR"] = gitTemplates.absolutePath
@@ -215,11 +219,9 @@ class EngineService : Service() {
                 }
                 try { p.waitFor() } catch (t: Throwable) {}
                 appendLine(log, "=== service engine exited ===")
-            } finally {
-                starting = false
-            }
         } catch (t: Throwable) {
-            starting = false
+        } finally {
+            starting.set(false)
         }
     }
 
@@ -251,8 +253,7 @@ class EngineService : Service() {
         const val NOTIF_ID = 1001
         const val CHANNEL_ID = "dsh_mobile_engine"
         const val PORT = 38471
-        @Volatile
-        var starting = false
+        val starting = AtomicBoolean(false)
         /** Set while the Activity is deliberately killing/replacing the engine, so the watchdog stays out of the way. */
         @Volatile
         @JvmField
