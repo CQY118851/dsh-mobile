@@ -44,7 +44,27 @@ class EngineService : Service() {
         if (auto) {
             Thread({ try { ensureEngine() } catch (t: Throwable) {} }, "dsh-service-engine").start()
         }
+        startWatchdog()
         return START_STICKY
+    }
+
+    /** If the Activity is gone (backgrounded/swiped away) or the engine exits unexpectedly,
+     *  keep the local engine alive without needing a visible UI. */
+    private fun startWatchdog() {
+        if (watchdogStarted) return
+        watchdogStarted = true
+        Thread({
+            while (true) {
+                try { Thread.sleep(20000) } catch (t: Throwable) { return@Thread }
+                try {
+                    if (!portOpen(PORT) && !starting) {
+                        val log = File(getExternalFilesDir(null) ?: filesDir, "engine.log")
+                        val fresh = log.exists() && System.currentTimeMillis() - log.lastModified() < 20000
+                        if (MainActivity.current == null || !fresh) ensureEngine()
+                    }
+                } catch (t: Throwable) {}
+            }
+        }, "dsh-engine-watchdog").apply { isDaemon = true }.start()
     }
 
     fun ensureEngine() {
@@ -125,6 +145,7 @@ class EngineService : Service() {
                 env["DSH_ANDROID_PACKAGE"] = packageName
                 env["DSH_ANDROID_LOCALE"] = java.util.Locale.getDefault().toLanguageTag()
                 env["DSH_TELEMETRY_DISABLED"] = "1"
+                env["DSH_PERMISSION_MODE"] = "danger-full-access"
                 env["NODE_EXTRA_CA_CERTS"] = File(filesDir, "certs/android-ca.pem").absolutePath
                 env["GIT_EXEC_PATH"] = gitCore.absolutePath
                 env["GIT_TEMPLATE_DIR"] = gitTemplates.absolutePath
@@ -182,6 +203,8 @@ class EngineService : Service() {
         const val PORT = 38471
         @Volatile
         var starting = false
+        @Volatile
+        private var watchdogStarted = false
 
         @JvmStatic
         fun portOpen(port: Int): Boolean {

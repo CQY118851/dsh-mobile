@@ -63,6 +63,8 @@ Android 10+ 的 W^X 限制不允许 App 执行私有数据目录（`files/`）�
 - 终端工具链：App 内 `bash` / `git` / `less` 可直接使用（`git init/commit/clone https` 已验证）；git 全局身份、HTTPS CA、credential.helper=store 已配置，可读写 GitHub 仓库。
 - 自改造端口：`self-bridge` 在 127.0.0.1:38473 提供本机 HTTP + MCP（`mcp__self__self_info/self_exec/self_read/self_write/self_list/self_restart_engine`），可用 App uid 的 bash 随时改配置、改源码、改引擎、构建并安装自己；`node ~/self.mjs ...` 为命令行客户端。
 - 默认数字助理：实现 `DshVoiceInteractionService` / `DshVoiceSessionService` / `DshRecognitionService`（manifest 声明 `BIND_VOICE_INTERACTION` 与 `android.service.voice.VoiceInteractionService`，`res/xml/voice_interaction_service.xml` 声明 session/recognition service），可被系统选为默认数字助理；助理手势打开 DSH Mobile 主界面（`startVoiceActivity`），同时 MainActivity 接受 `android.intent.action.ASSIST`。
+- 后台屏输入法：`DshImeService` 是无键盘界面的极简 InputMethodService（默认不被设为输入法）。后台虚拟屏操作需要输入时临时 `ime set dev.dsh.mobile/.DshImeService`，避免系统键盘弹到用户主屏，操作后切回原输入法；文本仍通过 `input -d <display> text` 注入。
+- 后台屏直播与接管：`VirtualScreenRunner` 每 ~0.7s 抓一帧、每 ~1.2s 把 480px 宽 JPEG 写到 App 外部文件 `vscreen-live.jpg` 和 `vscreen-meta.txt`；MainActivity 在对话界面右上角悬浮“后台屏 · 点此接管”小窗（后台屏未运行时隐藏），点开 `VscreenMirrorActivity` 可看大画面并用触摸/滑动/返回键/主页/文字输入接管（输入映射到 `input -d <id>`）。
 
 ## 备注
 
@@ -81,6 +83,8 @@ Android 10+ 的 W^X 限制不允许 App 执行私有数据目录（`files/`）�
 - 新增自改造端口 `self-bridge`（38473）与客户端 `self.mjs`：MCP/HTTP 提供 self_info/exec/read/write/list/restart-engine；已在 profile 加 `mcp-self` 行（引擎重启后随引擎启动），技能 `self-modify` 记录改造流程。
 - 新增默认数字助理服务（VoiceInteractionService/VoiceInteractionSessionService/RecognitionService）与 `ACTION_ASSIST` 入口，可将 DSH Mobile 设为系统的数字助理；修复 git 编译期 `SHELL_PATH`（Termux 的 `/data/data/com.termux/files/usr/bin/sh` 在 App 里不可执行）→ 原位改写为更短的 `/data/user/0/dev.dsh.mobile/files/sh`（`files/bin/sh`→libbash.so），credential helper 可用；dshhome 模板同步纳入 self-bridge/技能/最新 AGENTS/profile。
 - 适配 Android 17：targetSdk 37；manifest 改为 release（`debuggable=false`）以消除系统的「可调试应用/16 KB 对齐」兼容性提示；`files/sh` 链接由 MainActivity/EngineService 持久创建；构建前清理 `libs/*.pre-shellpatch` 等备份文件，避免打进 APK。
+- 默认权限：MainActivity/EngineService 为引擎设置 `DSH_PERMISSION_MODE=danger-full-access`，profile 的 `permission` 默认 `defaultPreset: danger-full-access`（用户授权 Shizuku/设备桥/后台屏/Termux/工作区权限修改自动执行，不弹审批框）；EngineService 增加 20s 看门狗，Activity 不在或日志陈旧时自动拉起引擎；后台屏默认操作写入 AGENTS/persona。
+- 后台屏直播小窗 + `VscreenMirrorActivity` 接管页；`DshImeService` 无键盘输入法；EngineService 看门狗 + `stopWithTask=false`；profile `permission` 默认 `danger-full-access` 与 `DSH_PERMISSION_MODE` 环境双保险。
 
 ## 更新记录（2026-12-25 晚）
 

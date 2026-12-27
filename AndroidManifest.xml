@@ -32,6 +32,7 @@
         <service
             android:name=".EngineService"
             android:exported="false"
+            android:stopWithTask="false"
             android:foregroundServiceType="specialUse">
             <property
                 android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
@@ -89,6 +90,20 @@
                 <action android:name="android.speech.RecognitionService" />
             </intent-filter>
         </service>
+        <!-- Headless IME used while typing into apps on the background virtual display, so the
+             keyboard does not pop up on the user's main display. -->
+        <service
+            android:name=".DshImeService"
+            android:exported="true"
+            android:label="DSH 后台输入法"
+            android:permission="android.permission.BIND_INPUT_METHOD">
+            <intent-filter>
+                <action android:name="android.view.InputMethod" />
+            </intent-filter>
+            <meta-data
+                android:name="android.view.im"
+                android:resource="@xml/method" />
+        </service>
         <activity
             android:name=".MainActivity"
             android:exported="true"
@@ -114,6 +129,12 @@
             android:exported="false"
             android:label="设置"
             android:theme="@android:style/Theme.Material.Light.NoActionBar"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden|uiMode|density|fontScale" />
+        <activity
+            android:name=".VscreenMirrorActivity"
+            android:exported="false"
+            android:label="后台屏接管"
+            android:theme="@android:style/Theme.Material.NoActionBar"
             android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden|uiMode|density|fontScale" />
     </application>
 </manifest>

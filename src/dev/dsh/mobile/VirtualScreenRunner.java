@@ -26,6 +26,11 @@ import java.nio.file.Files;
  * done by the shell itself (am start --display / input -d).
  */
 public class VirtualScreenRunner {
+    static final String LIVE_DIR = "/sdcard/Android/data/dev.dsh.mobile/files";
+    static final String LIVE_IMG = LIVE_DIR + "/vscreen-live.jpg";
+    static final String LIVE_META = LIVE_DIR + "/vscreen-meta.txt";
+    static Bitmap previewFrame = null;
+
     public static void main(String[] args) {
         int w = 720, h = 1600, dpi = 320;
         String dirPath = "/data/local/tmp/dsh_vscreen";
@@ -78,11 +83,24 @@ public class VirtualScreenRunner {
             Display disp = vd.getDisplay();
             int id = disp == null ? -1 : disp.getDisplayId();
             write(new File(dir, "display.txt"), id + " " + w + " " + h + " " + usedFlags + "\n");
+            writeReadable(new File(LIVE_META), id + " " + w + " " + h + "\n");
             System.out.println("display " + id + " flags " + usedFlags);
             File cmdFile = new File(dir, "cmd.txt");
             File resFile = new File(dir, "result.txt");
+            long nextFramePoll = 0;
+            long nextLive = 0;
             while (true) {
                 try { Thread.sleep(150); } catch (Throwable t) {}
+                long now = System.currentTimeMillis();
+                // Live preview for the in-app mini window / takeover screen.
+                if (now >= nextFramePoll) {
+                    updateLatestFrame(reader);
+                    nextFramePoll = now + 700;
+                }
+                if (now >= nextLive && previewFrame != null) {
+                    writeLiveJpeg();
+                    nextLive = now + 1200;
+                }
                 if (!cmdFile.exists()) continue;
                 String cmd = read(cmdFile);
                 try { cmdFile.delete(); } catch (Throwable t) {}
@@ -97,6 +115,8 @@ public class VirtualScreenRunner {
                 } else if (cmd.equals("stop")) {
                     try { vd.release(); } catch (Throwable t) {}
                     try { reader.close(); } catch (Throwable t) {}
+                    try { new File(LIVE_IMG).delete(); } catch (Throwable t) {}
+                    try { new File(LIVE_META).delete(); } catch (Throwable t) {}
                     write(resFile, "ok stop\n");
                     return;
                 } else {
@@ -155,6 +175,7 @@ public class VirtualScreenRunner {
                 Bitmap bmp = Bitmap.createBitmap(iw + rowPadding / pixelStride, ih, Bitmap.Config.ARGB_8888);
                 bmp.copyPixelsFromBuffer(buf);
                 lastFrame = Bitmap.createBitmap(bmp, 0, 0, iw, ih);
+                previewFrame = makePreview(lastFrame);
                 try { img.close(); } catch (Throwable t2) {}
             } catch (Throwable t) {
                 try { img.close(); } catch (Throwable t2) {}
@@ -170,6 +191,67 @@ public class VirtualScreenRunner {
             fos.close();
             return true;
         } catch (Throwable t) { return false; }
+    }
+
+    static void updateLatestFrame(ImageReader reader) {
+        Image img = null;
+        try { img = reader.acquireLatestImage(); } catch (Throwable t) {}
+        if (img == null) return;
+        try {
+            Image.Plane[] planes = img.getPlanes();
+            ByteBuffer buf = planes[0].getBuffer();
+            int pixelStride = planes[0].getPixelStride();
+            int rowStride = planes[0].getRowStride();
+            int iw = img.getWidth(), ih = img.getHeight();
+            int rowPadding = rowStride - pixelStride * iw;
+            Bitmap bmp = Bitmap.createBitmap(iw + rowPadding / pixelStride, ih, Bitmap.Config.ARGB_8888);
+            bmp.copyPixelsFromBuffer(buf);
+            lastFrame = Bitmap.createBitmap(bmp, 0, 0, iw, ih);
+            previewFrame = makePreview(lastFrame);
+        } catch (Throwable t) {
+        } finally {
+            try { img.close(); } catch (Throwable t2) {}
+        }
+    }
+
+    static Bitmap makePreview(Bitmap full) {
+        try {
+            if (full == null) return null;
+            int fw = full.getWidth(), fh = full.getHeight();
+            int tw = 480;
+            if (fw <= tw) return full;
+            int th = Math.max(1, Math.round(fh * (tw / (float) fw)));
+            return Bitmap.createScaledBitmap(full, tw, th, true);
+        } catch (Throwable t) { return full; }
+    }
+
+    static void writeLiveJpeg() {
+        Bitmap p = previewFrame;
+        if (p == null) return;
+        try {
+            File dir = new File(LIVE_DIR);
+            dir.mkdirs();
+            File tmp = new File(dir, ".vscreen-live.tmp");
+            FileOutputStream fos = new FileOutputStream(tmp);
+            p.compress(Bitmap.CompressFormat.JPEG, 55, fos);
+            fos.close();
+            tmp.setReadable(true, false);
+            File out = new File(LIVE_IMG);
+            try { out.delete(); } catch (Throwable t) {}
+            tmp.renameTo(out);
+            out.setReadable(true, false);
+        } catch (Throwable t) {}
+    }
+
+    static void writeReadable(File f, String s) {
+        try {
+            File parent = f.getParentFile();
+            if (parent != null) parent.mkdirs();
+            FileOutputStream fos = new FileOutputStream(f);
+            fos.write(s.getBytes("UTF-8"));
+            fos.close();
+            f.setReadable(true, false);
+        } catch (Throwable t) {}
     }
 
     static String read(File f) {

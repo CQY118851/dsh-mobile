@@ -31,6 +31,7 @@ import android.widget.AdapterView;
 import android.widget.ArrayAdapter;
 import android.widget.Button;
 import android.widget.FrameLayout;
+import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ListView;
 import android.widget.TextView;
@@ -105,16 +106,104 @@ public class MainActivity extends Activity {
     long lastBackPress = 0;
     long lastAuthReload = 0;
     volatile boolean githubVpnCheckRunning = false;
+    View bgPreviewPanel;
+    ImageView bgPreviewImage;
+    Handler bgPreviewHandler;
+    boolean bgPreviewPolling = false;
+    long bgPreviewLastMtime = -1L;
 
     void dlog(String s) {
         try { appendLine(new File(getExternalFilesDir(null), "webview-debug.log"), s); } catch (Throwable t) {}
     }
+
+    /** Small floating preview of the agent's background virtual display; tap to take over. */
+    void setupBgPreview(FrameLayout root, float dens) {
+        try {
+            LinearLayout panel = new LinearLayout(this);
+            panel.setOrientation(LinearLayout.VERTICAL);
+            android.graphics.drawable.GradientDrawable bg = new android.graphics.drawable.GradientDrawable();
+            bg.setColor(0xD9111111);
+            bg.setCornerRadius(12 * dens);
+            bg.setStroke(Math.max(1, (int) dens), 0x66FFFFFF);
+            panel.setBackground(bg);
+            panel.setPadding((int) (4 * dens), (int) (3 * dens), (int) (4 * dens), (int) (4 * dens));
+            TextView label = new TextView(this);
+            label.setText("后台屏 · 点此接管");
+            label.setTextColor(0xEEFFFFFF);
+            label.setTextSize(9);
+            label.setGravity(android.view.Gravity.CENTER);
+            ImageView iv = new ImageView(this);
+            iv.setScaleType(ImageView.ScaleType.FIT_CENTER);
+            panel.addView(label, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+            panel.addView(iv, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, (int) (190 * dens)));
+            panel.setOnClickListener(new View.OnClickListener() {
+                @Override public void onClick(View v) {
+                    try { startActivity(new Intent(MainActivity.this, VscreenMirrorActivity.class)); } catch (Throwable t) { dlog("open mirror: " + t); }
+                }
+            });
+            panel.setVisibility(View.GONE);
+            FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams((int) (112 * dens), (int) (212 * dens));
+            lp.gravity = android.view.Gravity.TOP | android.view.Gravity.END;
+            lp.topMargin = (int) (120 * dens);
+            lp.rightMargin = (int) (6 * dens);
+            root.addView(panel, lp);
+            bgPreviewPanel = panel;
+            bgPreviewImage = iv;
+            bgPreviewHandler = new Handler(Looper.getMainLooper());
+        } catch (Throwable t) { dlog("bg preview setup: " + t); }
+    }
+
+    void startBgPreviewPolling() {
+        try {
+            if (bgPreviewHandler == null || bgPreviewPolling) return;
+            bgPreviewPolling = true;
+            bgPreviewHandler.removeCallbacks(bgPreviewPoll);
+            bgPreviewHandler.post(bgPreviewPoll);
+        } catch (Throwable t) {}
+    }
+
+    void stopBgPreviewPolling() {
+        bgPreviewPolling = false;
+        try { if (bgPreviewHandler != null) bgPreviewHandler.removeCallbacks(bgPreviewPoll); } catch (Throwable t) {}
+    }
+
+    final Runnable bgPreviewPoll = new Runnable() {
+        @Override public void run() {
+            if (!bgPreviewPolling) return;
+            try {
+                File f = new File(getExternalFilesDir(null), "vscreen-live.jpg");
+                long now = System.currentTimeMillis();
+                boolean fresh = f.exists() && now - f.lastModified() < 6000;
+                if (fresh) {
+                    long lm = f.lastModified();
+                    if (lm != bgPreviewLastMtime && bgPreviewImage != null) {
+                        android.graphics.Bitmap bmp = android.graphics.BitmapFactory.decodeFile(f.getAbsolutePath());
+                        if (bmp != null) {
+                            bgPreviewImage.setImageBitmap(bmp);
+                            bgPreviewLastMtime = lm;
+                        }
+                    }
+                    if (bgPreviewPanel != null && bgPreviewPanel.getVisibility() != View.VISIBLE) bgPreviewPanel.setVisibility(View.VISIBLE);
+                } else {
+                    if (bgPreviewPanel != null && bgPreviewPanel.getVisibility() == View.VISIBLE) bgPreviewPanel.setVisibility(View.GONE);
+                }
+            } catch (Throwable t) {}
+            try { bgPreviewHandler.postDelayed(this, 700); } catch (Throwable t) {}
+        }
+    };
 
     @Override
     protected void onResume() {
         super.onResume();
         try { if (getDisplay() != null) myDisplayId = getDisplay().getDisplayId(); } catch (Throwable t) {}
         scheduleLanCheck();
+        startBgPreviewPolling();
+    }
+
+    @Override
+    protected void onPause() {
+        super.onPause();
+        stopBgPreviewPolling();
     }
 
     @Override
@@ -292,6 +381,7 @@ public class MainActivity extends Activity {
                         android.view.WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS | android.view.WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS);
             }
         } catch (Throwable t) {}
+        setupBgPreview(root, dens);
         setContentView(root);
         try { web.setBackgroundColor(0xFFFFFFFF); } catch (Throwable t) {}
 
@@ -2274,6 +2364,9 @@ public class MainActivity extends Activity {
             env.put("DSH_ANDROID_PACKAGE", getPackageName());
             env.put("DSH_ANDROID_LOCALE", java.util.Locale.getDefault().toLanguageTag());
             env.put("DSH_TELEMETRY_DISABLED", "1");
+            // The user explicitly wants Shizuku / device-bridge / background-screen / Termux /
+            // workspace-permission operations to run without approval popups.
+            env.put("DSH_PERMISSION_MODE", "danger-full-access");
             env.put("NODE_COMPILE_CACHE", compileCache.getAbsolutePath());
             env.put("NARB_DISABLE_NATIVE_CACHE", "1");
             env.put("LANG", "C.UTF-8");
