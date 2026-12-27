@@ -67,6 +67,8 @@ Android 10+ 的 W^X 限制不允许 App 执行私有数据目录（`files/`）�
 ## 备注
 
 - 包名 `dev.dsh.mobile`。
+- Android 目标版本：`targetSdkVersion 37`（Android 17）；设备为 Android 17 / MagicOS 11（`ro.product.cpu.pagesize.max=16384`，当前实际页大小 4096）。
+- 发布构建需 `android:debuggable="false"`：Android 17 会对可调试应用弹「Android 应用兼容性」警告（含 16 KB ELF 对齐检查）。当前内置原生库仍是 4 KB 对齐（需要 LLD 18+/NDK r28+ 重新链接才能做真正的 16 KB 对齐，`patchelf`/`objcopy` 无法安全修复 PT_GNU_RELRO）；本机页大小 4 KB 可正常运行，非 debuggable 构建不会弹该提示。
 - 引擎与 dsh-home 模板需自行准备；官方 dsh 版本兼容 0.3.0 系列。
 - 本仓库用于分享客户端实现，不含任何账号、令牌或用户数据。
 - 仓库地址：<https://github.com/CQY118851/dsh-mobile>。
@@ -78,6 +80,7 @@ Android 10+ 的 W^X 限制不允许 App 执行私有数据目录（`files/`）�
 - 修正 README 与仓库实际结构不一致之处（Kotlin 文件名、目录布局、原生库清单）。
 - 新增自改造端口 `self-bridge`（38473）与客户端 `self.mjs`：MCP/HTTP 提供 self_info/exec/read/write/list/restart-engine；已在 profile 加 `mcp-self` 行（引擎重启后随引擎启动），技能 `self-modify` 记录改造流程。
 - 新增默认数字助理服务（VoiceInteractionService/VoiceInteractionSessionService/RecognitionService）与 `ACTION_ASSIST` 入口，可将 DSH Mobile 设为系统的数字助理；修复 git 编译期 `SHELL_PATH`（Termux 的 `/data/data/com.termux/files/usr/bin/sh` 在 App 里不可执行）→ 原位改写为更短的 `/data/user/0/dev.dsh.mobile/files/sh`（`files/bin/sh`→libbash.so），credential helper 可用；dshhome 模板同步纳入 self-bridge/技能/最新 AGENTS/profile。
+- 适配 Android 17：targetSdk 37；manifest 改为 release（`debuggable=false`）以消除系统的「可调试应用/16 KB 对齐」兼容性提示；`files/sh` 链接由 MainActivity/EngineService 持久创建；构建前清理 `libs/*.pre-shellpatch` 等备份文件，避免打进 APK。
 
 ## 更新记录（2026-12-25 晚）
 
