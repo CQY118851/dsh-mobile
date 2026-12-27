@@ -72,6 +72,10 @@ public class MainActivity extends Activity {
     static final int REQ_FILE = 1001;
     static final int REQ_CAMERA = 1002;
     static MainActivity current = null;
+    static final String REPLY_CHANNEL_ID = "dsh_reply";
+    static final int REPLY_NOTIFICATION_ID = 7302;
+    static final int REQ_RUNTIME_PERMS = 1005;
+    volatile boolean resumed = false;
 
     WebView web;
     TextView status;
@@ -361,6 +365,8 @@ public class MainActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
+        resumed = true;
+        cancelReplyNotification();
         try { if (getDisplay() != null) myDisplayId = getDisplay().getDisplayId(); } catch (Throwable t) {}
         scheduleLanCheck();
         startBgPreviewPolling();
@@ -369,6 +375,7 @@ public class MainActivity extends Activity {
     @Override
     protected void onPause() {
         super.onPause();
+        resumed = false;
         stopBgPreviewPolling();
     }
 
@@ -377,6 +384,7 @@ public class MainActivity extends Activity {
         super.onCreate(savedInstanceState);
         try { if (getDisplay() != null) myDisplayId = getDisplay().getDisplayId(); } catch (Throwable t) {}
         current = this;
+        createReplyNotificationChannel();
         try { appCtx = getApplicationContext(); } catch (Throwable t) {}
         getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
         filesDir = getFilesDir();
@@ -423,6 +431,7 @@ public class MainActivity extends Activity {
                 applyThinkExpand(view);
                 injectBalanceBadge(view);
                 injectSessionReporter(view);
+                injectReplyNotifier(view);
                 String h = url == null ? "" : url;
                 String lip = lanIp();
                 boolean enginePage = h.contains("127.0.0.1:" + PORT) || h.contains("localhost:" + PORT) || (lip != null && h.contains(lip + ":" + PORT));
@@ -607,6 +616,7 @@ public class MainActivity extends Activity {
                 } catch (Throwable t) {}
             } }, "dsh-a11y-auto").start();
         } catch (Throwable t) {}
+        maybeRequestRuntimePermissions();
     }
 
     /** Local ADB is the primary shell channel; Shizuku is only an optional fallback (other devices may lack it). */
@@ -1421,6 +1431,80 @@ public class MainActivity extends Activity {
         loginWeb = null;
     }
 
+    void createReplyNotificationChannel() {
+        try {
+            android.app.NotificationManager nm = (android.app.NotificationManager) getSystemService(android.content.Context.NOTIFICATION_SERVICE);
+            if (nm == null) return;
+            if (nm.getNotificationChannel(REPLY_CHANNEL_ID) == null) {
+                android.app.NotificationChannel ch = new android.app.NotificationChannel(
+                        REPLY_CHANNEL_ID, "对话回复提醒", android.app.NotificationManager.IMPORTANCE_HIGH);
+                ch.setDescription("应用不在前台时收到助手回复的提醒");
+                nm.createNotificationChannel(ch);
+            }
+        } catch (Throwable t) { dlog("create reply channel failed: " + t); }
+    }
+
+    void cancelReplyNotification() {
+        try {
+            android.app.NotificationManager nm = (android.app.NotificationManager) getSystemService(android.content.Context.NOTIFICATION_SERVICE);
+            if (nm != null) nm.cancel(REPLY_NOTIFICATION_ID);
+        } catch (Throwable t) {}
+    }
+
+    void showReplyNotification(String title, String text) {
+        try {
+            String t = title == null ? "" : title.trim();
+            if (t.isEmpty()) t = "DSH Mobile";
+            if (t.length() > 80) t = t.substring(0, 80) + "…";
+            String body = text == null ? "" : text.trim();
+            if (body.isEmpty()) body = "助手有新回复";
+            if (body.length() > 1600) body = body.substring(0, 1600) + "…";
+            android.app.Notification.Builder b = new android.app.Notification.Builder(this, REPLY_CHANNEL_ID);
+            b.setSmallIcon(android.R.drawable.stat_notify_chat)
+                    .setColor(0xFF4D6BFE)
+                    .setContentTitle(t)
+                    .setContentText(body)
+                    .setStyle(new android.app.Notification.BigTextStyle().bigText(body))
+                    .setSubText("新回复")
+                    .setAutoCancel(true)
+                    .setCategory(android.app.Notification.CATEGORY_MESSAGE)
+                    .setPriority(android.app.Notification.PRIORITY_HIGH)
+                    .setContentIntent(android.app.PendingIntent.getActivity(this, 0,
+                            new Intent(this, MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP),
+                            android.app.PendingIntent.FLAG_UPDATE_CURRENT | android.app.PendingIntent.FLAG_IMMUTABLE));
+            android.app.NotificationManager nm = (android.app.NotificationManager) getSystemService(android.content.Context.NOTIFICATION_SERVICE);
+            if (nm != null) nm.notify(REPLY_NOTIFICATION_ID, b.build());
+        } catch (Throwable t) { dlog("reply notification failed: " + t); }
+    }
+
+    void maybeRequestRuntimePermissions() {
+        requestRuntimePermissions(false);
+    }
+
+    void requestRuntimePermissions(boolean force) {
+        try {
+            java.util.ArrayList<String> need = new java.util.ArrayList<>();
+            if (android.os.Build.VERSION.SDK_INT >= 33
+                    && checkSelfPermission("android.permission.POST_NOTIFICATIONS") != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+                need.add("android.permission.POST_NOTIFICATIONS");
+            }
+            if (android.os.Build.VERSION.SDK_INT >= 37
+                    && checkSelfPermission("android.permission.ACCESS_LOCAL_NETWORK") != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+                need.add("android.permission.ACCESS_LOCAL_NETWORK");
+            }
+            if (need.isEmpty()) {
+                if (force) Toast.makeText(this, "通知和本地网络权限已授予", Toast.LENGTH_SHORT).show();
+                return;
+            }
+            if (!force) {
+                android.content.SharedPreferences sp = getSharedPreferences("dsh_mobile", MODE_PRIVATE);
+                if (sp.getBoolean("perm_ask_v1", false)) return;
+                sp.edit().putBoolean("perm_ask_v1", true).apply();
+            }
+            requestPermissions(need.toArray(new String[need.size()]), REQ_RUNTIME_PERMS);
+        } catch (Throwable t) { dlog("request permissions failed: " + t); }
+    }
+
     /** JS bridge used by the injected window.open override. */
     class LoginBridge {
         @JavascriptInterface
@@ -1465,6 +1549,15 @@ public class MainActivity extends Activity {
         @JavascriptInterface
         public void setActiveSession(final String id) {
             updateActiveSession(id);
+        }
+        @JavascriptInterface
+        public void notifyReply(final String title, final String text) {
+            if (resumed) return;
+            runOnUiThread(new Runnable() {
+                @Override public void run() {
+                    if (!resumed) showReplyNotification(title, text);
+                }
+            });
         }
     }
 
@@ -1649,6 +1742,48 @@ public class MainActivity extends Activity {
         try { v.evaluateJavascript(js, null); } catch (Throwable t) {}
     }
 
+    /** Android notification when the assistant finishes a reply while the app is in the background. */
+    void injectReplyNotifier(WebView v) {
+        if (v == null) return;
+        String js = "(function(){"
+                + "if(window.__dshReplyObserver)return;window.__dshReplyObserver=true;"
+                + "function shown(el){var p=el;while(p&&p.nodeType===1){"
+                + "if(p.hidden)return false;"
+                + "if(p.getAttribute&&p.getAttribute('aria-hidden')==='true')return false;"
+                + "var cs=null;try{cs=getComputedStyle(p);}catch(e){}"
+                + "if(cs&&(cs.display==='none'||cs.visibility==='hidden'))return false;"
+                + "p=p.parentElement;}return true;}"
+                + "function latestAssistant(){var ns=document.querySelectorAll('[data-chat-flow-kind=assistant]');"
+                + "for(var i=ns.length-1;i>=0;i--){var el=ns[i];if(!shown(el))continue;"
+                + "var t=(el.innerText||'').trim();if(!t)continue;"
+                + "var k=el.getAttribute('data-chat-flow-key')||el.getAttribute('data-chat-node-key')||'';"
+                + "return {key:k,text:t};}return null;}"
+                + "function latestUser(){var ns=document.querySelectorAll('[data-chat-flow-kind=user]');"
+                + "for(var i=ns.length-1;i>=0;i--){var el=ns[i];if(!shown(el))continue;"
+                + "var k=el.getAttribute('data-chat-flow-key')||el.getAttribute('data-chat-node-key')||'';"
+                + "if(k)return k;var t=(el.innerText||'').trim();if(t)return t.slice(0,80);}return '';}"
+                + "function isRunning(){var ns=document.querySelectorAll('[data-chat-running=true]');"
+                + "for(var i=0;i<ns.length;i++){var el=ns[i];if(!shown(el))continue;"
+                + "try{if(el.getClientRects().length===0)continue;}catch(e){}return true;}return false;}"
+                + "function sig(a){return a?(a.key+'|'+a.text):'';}"
+                + "var last=sig(latestAssistant()),lastUser=latestUser(),seen=isRunning(),fallback=false;"
+                + "function limit(s,n){s=s||'';if(s.length>n)s=s.slice(0,n)+'...';return s;}"
+                + "function notifyNow(a){if(!a)return;try{window.DSHMobile.notifyReply(document.title||'DSH Mobile',limit(a.text,1600));}catch(e){}}"
+                + "function check(){"
+                + "var run=isRunning();if(run){seen=true;return;}"
+                + "var a=latestAssistant(),s=sig(a);"
+                + "if(seen){seen=false;if(a&&s!==last){last=s;notifyNow(a);}return;}"
+                + "var u=latestUser();"
+                + "if(a&&s!==last&&u&&u!==lastUser){lastUser=u;if(!fallback){fallback=true;setTimeout(function(){fallback=false;if(isRunning())return;var b=latestAssistant(),sb=sig(b);if(b&&sb!==last){last=sb;notifyNow(b);}},400);}}"
+                + "else if(u&&u!==lastUser){lastUser=u;}"
+                + "}"
+                + "function schedule(){if(window.__dshReplyScheduled)return;window.__dshReplyScheduled=true;Promise.resolve().then(function(){window.__dshReplyScheduled=false;check();});}"
+                + "try{var mo=new MutationObserver(schedule);mo.observe(document.body,{subtree:true,childList:true,attributes:true,attributeFilter:['data-chat-running','aria-hidden','data-chat-flow-kind','data-chat-flow-key','data-chat-node-key','hidden']});window.__dshReplyMO=mo;setInterval(schedule,1500);}catch(e){}"
+                + "check();"
+                + "})();";
+        try { v.evaluateJavascript(js, null); } catch (Throwable t) {}
+    }
+
     void updateActiveSession(String id) {
         String v = id == null ? "" : id.trim();
         if (v.length() > 160 || (!v.isEmpty() && !v.matches("[A-Za-z0-9._:-]+"))) v = "";
@@ -1679,7 +1814,8 @@ public class MainActivity extends Activity {
                 "查看引擎日志",
                 "重启引擎",
                 "检查官方更新",
-                "关于 DSH Mobile"
+                "关于 DSH Mobile",
+                "申请权限：本地网络 / 通知"
         };
         AlertDialog.Builder b = new AlertDialog.Builder(this);
         b.setTitle("DSH Mobile 设置");
@@ -1695,6 +1831,7 @@ public class MainActivity extends Activity {
                     case 6: restartEngine(); Toast.makeText(MainActivity.this, "正在重启引擎…", Toast.LENGTH_SHORT).show(); break;
                     case 7: checkOfficialUpdates(); break;
                     case 8: showAbout(); break;
+                    case 9: requestRuntimePermissions(true); break;
                 }
             }
         });
