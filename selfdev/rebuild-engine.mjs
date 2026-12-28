@@ -213,7 +213,8 @@ if (INSTALL) {
   cp(path.join(STAGE, 'node_modules'), path.join(NEW, 'node_modules'))
   for (const f of ['package.json', 'pnpm-lock.yaml', 'pnpm-workspace.yaml']) fs.copyFileSync(path.join(STAGE, f), path.join(NEW, f))
   fs.writeFileSync(path.join(NEW, 'engine-version.txt'), VERSION + '-selfbuild\n')
-  if (fs.existsSync(path.join(ENGINE, '.installed'))) fs.copyFileSync(path.join(ENGINE, '.installed'), path.join(NEW, '.installed'))
+  // DSH Mobile only skips the bundled-engine extraction when `.extracted` exists; preserve both markers.
+  for (const marker of ['.extracted', '.installed']) if (fs.existsSync(path.join(ENGINE, marker))) fs.copyFileSync(path.join(ENGINE, marker), path.join(NEW, marker))
   fs.mkdirSync(bak, { recursive: true })
   const OLD = path.join(bak, 'engine-' + safeOld)
   fs.renameSync(ENGINE, OLD)
