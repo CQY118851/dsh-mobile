@@ -23,8 +23,8 @@ public final class StartupTune {
             + "  if (argv.indexOf('node_modules/@deepseek-ai/dsh/lib/bin.js') < 0) return;\n"
             + "  var busy = false;\n"
             + "  function flush(){ if (busy) return; busy = true; try { mod.flushCompileCache(); } catch (e) {} busy = false; }\n"
-            + "  var timer = setInterval(flush, 3000);\n"
-            + "  if (timer && timer.unref) timer.unref();\n"
+            + "  var first = setTimeout(function(){ flush(); var timer = setInterval(flush, 30000); if (timer && timer.unref) timer.unref(); }, 20000);\n"
+            + "  if (first && first.unref) first.unref();\n"
             + "  process.on('exit', flush);\n"
             + "} catch (e) {}\n"
             + "})();\n";

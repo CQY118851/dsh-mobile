@@ -134,6 +134,11 @@ class EngineService : Service() {
             if (log.exists() && System.currentTimeMillis() - log.lastModified() < 12000) return // the activity is probably starting it
             val engineDir = File(filesDir, "engine")
             if (!File(engineDir, "node_modules/@deepseek-ai/dsh/lib/bin.js").exists()) return
+                // Invalidate the previous engine generation before spawning. Otherwise a reader that
+                // sees the new listener open before the new URL is written can load the old token,
+                // causing an auth-error round trip and a bogus engine auth cookie check.
+                writeText(urlF, "")
+                writeText(log, "=== service engine starting ===\n")
                 val realHome = File(filesDir, "home")
                 val homeDir = File(filesDir, "dsh-home")
                 val tmpDir = File(filesDir, "tmp")
