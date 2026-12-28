@@ -439,7 +439,6 @@ public class MainActivity extends Activity {
                 injectPickImageMenu(view);
                 injectRightTools(view);
                 injectAutoSidebar(view);
-                applyThinkExpand(view);
                 injectBalanceBadge(view);
                 injectSessionReporter(view);
                 injectReplyNotifier(view);
@@ -940,7 +939,6 @@ public class MainActivity extends Activity {
         v.evaluateJavascript(js, null);
     }
 
-    /** Optionally auto-expand reasoning ("思考") blocks when expand_think is enabled in settings. */
     void injectSettingsIntercept(WebView v) {
         if (v == null) return;
         String js = "(function(){try{"
@@ -1106,24 +1104,6 @@ public class MainActivity extends Activity {
                 } }).start();
             }
         });
-    }
-
-    void applyThinkExpand(WebView v) {
-        if (v == null) return;
-        boolean expand = false;
-        try { expand = getSharedPreferences("dsh_mobile", MODE_PRIVATE).getBoolean("expand_think", false); } catch (Throwable t) {}
-        if (!expand) return;
-        String js = "(function(){try{"
-            + "if(window.__dshThinkHooked)return;window.__dshThinkHooked=true;"
-            + "function ex(){try{var els=document.querySelectorAll('button,[role=button],summary,[aria-expanded]');for(var i=0;i<els.length;i++){try{"
-            + "var e=els[i];var t=(e.innerText||e.textContent||'').trim();if(t.length>14||t.indexOf('思考')<0)continue;"
-            + "var a=e.getAttribute('aria-expanded');"
-            + "if(a==='false'){e.click();}"
-            + "else if(a===null&&!e.getAttribute('data-dsh-think')&&(e.tagName==='BUTTON'||e.tagName==='SUMMARY'||e.getAttribute('role')==='button')){e.setAttribute('data-dsh-think','1');e.click();}"
-            + "}catch(_){}}}catch(_){}}"
-            + "ex();setInterval(ex,1500);"
-            + "}catch(e){}})()";
-        v.evaluateJavascript(js, null);
     }
 
     void reloadWeb() {

@@ -33,7 +33,6 @@ class SettingsActivity : Activity() {
         addRow(card, R.drawable.ic_extension, "扩展", "extension")
         addRow(card, R.drawable.ic_mode, "会话模式", "mode")
         addRow(card, R.drawable.ic_prompt, "系统提示词", "prompt")
-        addRow(card, R.drawable.ic_think, "思考显示", "think")
         addRow(card, R.drawable.ic_config, "配置文件", "config")
         addRow(card, R.drawable.ic_permission, "手机权限", "permission")
         addRow(card, R.drawable.ic_about, "关于", "about")

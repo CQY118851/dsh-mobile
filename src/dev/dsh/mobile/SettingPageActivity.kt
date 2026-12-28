@@ -67,7 +67,6 @@ class SettingPageActivity : Activity() {
                 "extension" -> extensionPage()
                 "mode" -> modePage()
                 "prompt" -> promptPage()
-                "think" -> thinkPage()
                 "config" -> configPage()
                 "usage" -> usagePage()
                 "permission" -> permissionPage()
@@ -420,45 +419,6 @@ class SettingPageActivity : Activity() {
         text("修改后保存会自动备份原文件（cordis.patch.yml.bak.<时间>）并重启引擎生效；无需破甲。")
     }
 
-    private fun thinkPage() {
-        val sp = getSharedPreferences("dsh_mobile", MODE_PRIVATE)
-        val curExp = sp.getBoolean("expand_think", false)
-        val curCn = sp.getBoolean("cn_think", true)
-        section("思考显示")
-        val s1 = Switch(this)
-        s1.text = "持续展示具体思考内容（自动展开思考块）"
-        s1.textSize = 15f
-        s1.setTextColor(Ui.ROW_TITLE)
-        s1.isChecked = curExp
-        s1.setPadding(0, Ui.dp(this, 10), 0, Ui.dp(this, 10))
-        body!!.addView(s1)
-        val s2 = Switch(this)
-        s2.text = "中文思考（内部推理用简体中文）"
-        s2.textSize = 15f
-        s2.setTextColor(Ui.ROW_TITLE)
-        s2.isChecked = curCn
-        s2.setPadding(0, Ui.dp(this, 10), 0, Ui.dp(this, 10))
-        body!!.addView(s2)
-        button("保存并应用") {
-            val exp = s1.isChecked
-            val cn = s2.isChecked
-            sp.edit().putBoolean("expand_think", exp).putBoolean("cn_think", cn).apply()
-            val cnChanged = cn != curCn
-            val exChanged = exp != curExp
-            if (cnChanged) {
-                val err = applyCnThink(cn)
-                if (err != null) { Toast.makeText(this, "保存失败：$err", Toast.LENGTH_LONG).show(); return@button }
-                MainActivity.current?.restartEngine()
-                Toast.makeText(this, "已保存中文思考设置，正在重启引擎…", Toast.LENGTH_LONG).show()
-            } else if (exChanged) {
-                MainActivity.current?.reloadWeb()
-                Toast.makeText(this, if (exp) "已开启：持续展示思考内容" else "已关闭：思考内容默认折叠", Toast.LENGTH_LONG).show()
-            } else Toast.makeText(this, "已保存", Toast.LENGTH_SHORT).show()
-            finish()
-        }
-        text("「持续展示思考内容」保存后立即重载页面生效；「中文思考」会改系统提示词并重启引擎生效。")
-    }
-
     private fun configPage() {
         section("配置文件 cordis.patch.yml")
         text("路径：/data/user/0/dev.dsh.mobile/files/dsh-home/profiles/web/cordis.patch.yml\n（App 私有目录，文件管理器打不开；请导出到 Download 后用文件管理器编辑，再导入回来）")
@@ -746,18 +706,6 @@ class SettingPageActivity : Activity() {
         } catch (t: Throwable) { return t.toString() }
     }
 
-    fun applyCnThink(on: Boolean): String? {
-        var t = readSystemPromptText()
-        if (on) {
-            if (t.contains(CN_THINK_SENTENCE)) return null
-            t = if (t.contains(CN_THINK_OFF)) t.replace(CN_THINK_OFF, CN_THINK_SENTENCE) else "$t\n$CN_THINK_SENTENCE"
-        } else {
-            if (!t.contains(CN_THINK_SENTENCE)) return null
-            t = t.replace(CN_THINK_SENTENCE, CN_THINK_OFF)
-        }
-        return writeSystemPromptText(t)
-    }
-
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
         if (resultCode != RESULT_OK || data == null || data.data == null) return
@@ -775,8 +723,6 @@ class SettingPageActivity : Activity() {
     }
 
     companion object {
-        const val CN_THINK_SENTENCE = "你的内部推理（reasoning / 思维链）必须始终用简体中文书写，即使工具输出、代码、报错是英文；专有名词与技术标识保留原文。对用户的最终回复也用简体中文。"
-        const val CN_THINK_OFF = "对用户的最终回复也用简体中文。"
         val BUILTIN_IDS = arrayOf("default", "phone", "code", "chat")
         fun titleOf(p: String): String = when (p) {
             "account" -> "账号与余额"
@@ -786,7 +732,6 @@ class SettingPageActivity : Activity() {
             "extension" -> "扩展"
             "mode" -> "会话模式"
             "prompt" -> "系统提示词"
-            "think" -> "思考显示"
             "config" -> "配置文件"
             "usage" -> "用量"
             "permission" -> "手机权限"
