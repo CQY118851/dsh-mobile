@@ -48,7 +48,8 @@ class EngineService : Service() {
         if (auto) {
             Thread({ try { ensureEngine() } catch (t: Throwable) {} }, "dsh-service-engine").start()
         }
-        ensureOfflineAgent()
+        // Defer the offline snapshot agent: starting a second Node process during engine
+        // startup competes for CPU and the watchdog reaches it within 20 seconds.
         startWatchdog()
         return START_STICKY
     }
@@ -124,6 +125,7 @@ class EngineService : Service() {
         try {
             if (restarting || portOpen(PORT)) return
             val filesDir = filesDir
+            StartupTune.optimizeProfile(filesDir)
             val ext = getExternalFilesDir(null)
             val log = File(ext ?: filesDir, "engine.log")
             val urlF = File(filesDir, "engine-url.txt")
@@ -199,7 +201,10 @@ class EngineService : Service() {
                 env["DSH_ANDROID_LOCALE"] = java.util.Locale.getDefault().toLanguageTag()
                 env["DSH_TELEMETRY_DISABLED"] = "1"
                 env["DSH_PERMISSION_MODE"] = "danger-full-access"
-                env["NODE_OPTIONS"] = "--max-old-space-size=768 --network-family-autoselection-attempt-timeout=1500"
+                var nodeOptions = "--max-old-space-size=768 --network-family-autoselection-attempt-timeout=1500"
+                val cacheFlusher = StartupTune.ensureCompileCacheFlusher(filesDir)
+                if (cacheFlusher != null) nodeOptions += " --require " + cacheFlusher.absolutePath
+                env["NODE_OPTIONS"] = nodeOptions
                 env["NARB_DISABLE_NATIVE_CACHE"] = "1"
                 env["LANG"] = "C.UTF-8"
                 env["NODE_EXTRA_CA_CERTS"] = File(filesDir, "certs/android-ca.pem").absolutePath

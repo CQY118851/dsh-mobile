@@ -112,6 +112,8 @@ public class MainActivity extends Activity {
     volatile boolean engineStopping = false;
     volatile boolean balanceFetching = false;
     volatile boolean pendingHomeCheck = false;
+    volatile boolean uiReady = false;
+    volatile String pendingEngineUrl = null;
     volatile int myDisplayId = 0;
     LinearLayout toolsBar;
     static volatile boolean engineAlive = false;
@@ -399,14 +401,13 @@ public class MainActivity extends Activity {
             String sid = readText(new File(filesDir, "active-session.txt"));
             if (sid != null) activeSessionId = sid.trim();
         } catch (Throwable t) {}
-        try {
-            // A leftover platform.deepseek.com login cookie makes the auth page show the old account
-            // (no QR code). Start each launch with clean WebView cookies so the login page shows the
-            // phone / WeChat-QR login methods.
-            android.webkit.CookieManager cm = android.webkit.CookieManager.getInstance();
-            cm.removeAllCookies(null);
-            cm.flush();
-        } catch (Throwable t) {}
+        // Start the service and engine before creating the WebView. This overlaps Node/plugin
+        // startup with WebView construction and cuts the cold-start critical path.
+        try { startForegroundService(new Intent(this, EngineService.class)); } catch (Throwable t) { Log.w(TAG, "start service: " + t); }
+        startEngineThread();
+        // Keep the local engine's host cookie between launches. Clearing every cookie here minted
+        // a new engine device credential and rewrote the credentials file on every app open.
+        // The platform login page clears only its own cookies in showLoginPage().
 
         FrameLayout root = new FrameLayout(this);
         web = new WebView(this);
@@ -599,8 +600,6 @@ public class MainActivity extends Activity {
         }
         deviceBridge = sharedBridge;
         deviceBridge.start();
-        try { startForegroundService(new Intent(this, EngineService.class)); } catch (Throwable t) { Log.w(TAG, "start service: " + t); }
-        startEngineThread();
         try {
             android.net.ConnectivityManager cm2 = (android.net.ConnectivityManager) getSystemService(CONNECTIVITY_SERVICE);
             if (cm2 != null) {
@@ -631,6 +630,8 @@ public class MainActivity extends Activity {
         try {
             new Thread(new Runnable() { @Override public void run() {
                 try {
+                    // Let Node/plugin startup have the CPU; accessibility setup is not needed for first paint.
+                    try { Thread.sleep(2500); } catch (InterruptedException ie) { return; }
                     if (!DshAccessibilityService.isRunning() && deviceBridge != null) {
                         String r = deviceBridge.autoEnableAccessibility();
                         dlog("auto a11y: " + r);
@@ -643,6 +644,12 @@ public class MainActivity extends Activity {
             String ac = getSharedPreferences("dsh_mobile", MODE_PRIVATE).getString("account_code", null);
             if (ac != null && !ac.isEmpty()) accountCodeCache = ac;
         } catch (Throwable t) {}
+        synchronized (this) {
+            uiReady = true;
+            String pu = pendingEngineUrl;
+            pendingEngineUrl = null;
+            if (pu != null) loadEngineUrl(pu);
+        }
         refreshAccountCodeAsync();
     }
 
@@ -841,7 +848,8 @@ public class MainActivity extends Activity {
             lastAuthReload = now;
             String eu = latestEngineUrl();
             if (eu != null) {
-                dlog("auth error page -> reload " + eu);
+                rememberEngineTokenHash(eu.trim());
+                dlog("auth error page -> reloading engine token URL");
                 try { v.loadUrl(eu.trim()); } catch (Throwable t) {}
             }
         }
@@ -1754,6 +1762,44 @@ public class MainActivity extends Activity {
         } catch (Throwable t) { return null; }
     }
 
+    void rememberEngineTokenHash(String engineUrl) {
+        try {
+            String token = Uri.parse(engineUrl).getQueryParameter("token");
+            if (token == null || token.isEmpty()) return;
+            String h = sha256Hex(token);
+            if (h != null) getSharedPreferences("dsh_mobile", MODE_PRIVATE).edit().putString("engine_token_hash", h).apply();
+        } catch (Throwable t) {}
+    }
+
+    /** Clear platform login cookies before showing the sign-in page so the QR code is shown again. */
+    void clearPlatformLoginCookies() {
+        try {
+            android.webkit.CookieManager cm = android.webkit.CookieManager.getInstance();
+            String[] pages = new String[]{"https://platform.deepseek.com/", "https://platform.deepseek.com/sign_in", "https://harness.deepseek.com/", "https://deepseek.com/"};
+            java.util.HashSet<String> names = new java.util.HashSet<String>();
+            for (String page : pages) {
+                String ck = cm.getCookie(page);
+                if (ck == null || ck.isEmpty()) continue;
+                for (String part : ck.split(";")) {
+                    String kv = part.trim();
+                    int eq = kv.indexOf('=');
+                    if (eq <= 0) continue;
+                    String name = kv.substring(0, eq).trim();
+                    if (!name.isEmpty()) names.add(name);
+                }
+            }
+            for (String name : names) {
+                for (String page : pages) {
+                    cm.setCookie(page, name + "=; Max-Age=0; path=/");
+                    cm.setCookie(page, name + "=; Max-Age=0; path=/; domain=platform.deepseek.com");
+                    cm.setCookie(page, name + "=; Max-Age=0; path=/; domain=.deepseek.com");
+                }
+            }
+            cm.flush();
+            dlog("cleared platform login cookies: " + names.size());
+        } catch (Throwable t) { dlog("clear platform login cookies: " + t); }
+    }
+
     void fetchBalanceForSidebar() {
         if (balanceFetching) return;
         balanceFetching = true;
@@ -2613,6 +2659,7 @@ public class MainActivity extends Activity {
         runOnUiThread(new Runnable() {
             @Override public void run() {
                 try {
+                    clearPlatformLoginCookies();
                     if (loginWeb == null) {
                         WebView popup = createLoginWebView();
                         if (popup != null) popup.loadUrl(u);
@@ -2838,11 +2885,60 @@ public class MainActivity extends Activity {
     void setStatus(final String text) {
         runOnUiThread(new Runnable() {
             @Override public void run() {
+                if (status == null) return;
                 if (text == null || text.isEmpty()) { status.setVisibility(View.GONE); return; }
                 boolean starting = text.startsWith("正在");
                 if (starting && startShell != null && startShell.getVisibility() == View.VISIBLE) { status.setVisibility(View.GONE); return; }
                 status.setVisibility(View.VISIBLE);
                 status.setText(text);
+            }
+        });
+    }
+
+    /** Load the engine page once both the WebView and the rest of the startup UI are ready. */
+    void loadEngineUrl(final String url) {
+        if (url == null) return;
+        final String u = url.trim();
+        if (u.isEmpty()) return;
+        synchronized (this) {
+            if (!uiReady || web == null) {
+                pendingEngineUrl = u;
+                return;
+            }
+        }
+        runOnUiThread(new Runnable() {
+            @Override public void run() {
+                if (web == null) {
+                    synchronized (MainActivity.this) { pendingEngineUrl = u; }
+                    return;
+                }
+                setStatus(null);
+                try {
+                    if (new File(filesDir, ".skip-webview-load").exists()) {
+                        setStatus("引擎就绪（WebView 加载已禁用）:\n" + u);
+                        return;
+                    }
+                    String target = u;
+                    try {
+                        Uri eu = Uri.parse(u);
+                        String token = eu.getQueryParameter("token");
+                        String clean = eu.buildUpon().clearQuery().fragment(null).build().toString();
+                        if (clean.endsWith("?")) clean = clean.substring(0, clean.length() - 1);
+                        if (token != null && !token.isEmpty()) {
+                            String h = sha256Hex(token);
+                            boolean same = h != null && h.equals(getSharedPreferences("dsh_mobile", MODE_PRIVATE).getString("engine_token_hash", ""));
+                            String cookie = android.webkit.CookieManager.getInstance().getCookie(clean);
+                            boolean hasCookie = cookie != null && cookie.length() > 0;
+                            if (same && hasCookie) {
+                                target = clean;
+                            } else {
+                                rememberEngineTokenHash(u);
+                            }
+                            dlog("engine auth load: " + (same && hasCookie ? "cookie-reuse" : "token") + " cookie=" + (hasCookie ? "yes" : "no") + " same=" + same);
+                        }
+                    } catch (Throwable t) {}
+                    web.loadUrl(target);
+                } catch (Throwable t) {}
             }
         });
     }
@@ -2949,6 +3045,7 @@ public class MainActivity extends Activity {
 
     void runEngine() {
         try {
+            StartupTune.optimizeProfile(filesDir);
             File engineDir = new File(filesDir, "engine");
             File markerE = new File(engineDir, ".extracted");
             File dshPkg = new File(engineDir, "node_modules/@deepseek-ai/dsh/package.json");
@@ -3013,7 +3110,7 @@ public class MainActivity extends Activity {
                             engineAlive = true;
                             pendingHomeCheck = true;
                             final String uu0 = u0.trim();
-                            runOnUiThread(new Runnable() { @Override public void run() { setStatus(null); if (!new File(filesDir, ".skip-webview-load").exists()) web.loadUrl(uu0); } });
+                            loadEngineUrl(uu0);
                             return;
                         }
                         try { Thread.sleep(500); } catch (InterruptedException ie) {}
@@ -3027,7 +3124,7 @@ public class MainActivity extends Activity {
                 engineAlive = true;
                 final String u = saved.trim();
                 pendingHomeCheck = true;
-                runOnUiThread(new Runnable() { @Override public void run() { setStatus(null); if (!new File(filesDir, ".skip-webview-load").exists()) web.loadUrl(u); else setStatus("引擎就绪（WebView 加载已禁用）:\n" + u); } });
+                loadEngineUrl(u);
                 return;
             }
 
@@ -3079,7 +3176,10 @@ public class MainActivity extends Activity {
             env.put("NODE_COMPILE_CACHE", compileCache.getAbsolutePath());
             env.put("NARB_DISABLE_NATIVE_CACHE", "1");
             env.put("LANG", "C.UTF-8");
-            env.put("NODE_OPTIONS", "--max-old-space-size=768 --network-family-autoselection-attempt-timeout=1500");
+            String nodeOptions = "--max-old-space-size=768 --network-family-autoselection-attempt-timeout=1500";
+            File cacheFlusher = StartupTune.ensureCompileCacheFlusher(filesDir);
+            if (cacheFlusher != null) nodeOptions += " --require " + cacheFlusher.getAbsolutePath();
+            env.put("NODE_OPTIONS", nodeOptions);
             File caFile = new File(filesDir, "certs/android-ca.pem");
             if (caFile.exists()) env.put("NODE_EXTRA_CA_CERTS", caFile.getAbsolutePath());
             env.put("GIT_EXEC_PATH", gitCore.getAbsolutePath());
@@ -3103,7 +3203,7 @@ public class MainActivity extends Activity {
                     writeText(new File(filesDir, "engine-url.txt"), url);
                     final String u = url;
                     pendingHomeCheck = true;
-                runOnUiThread(new Runnable() { @Override public void run() { setStatus(null); if (!new File(filesDir, ".skip-webview-load").exists()) web.loadUrl(u); else setStatus("引擎就绪（WebView 加载已禁用）:\n" + u); } });
+                    loadEngineUrl(u);
                 }
             }
             int code = p.waitFor();

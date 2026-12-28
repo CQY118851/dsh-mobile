@@ -17,9 +17,11 @@ import java.util.zip.ZipFile;
  */
 public final class NativeLibs {
     private NativeLibs() {}
+    private static volatile File cachedOut;
 
     public static synchronized File ensureExtraLibs(Context ctx) {
         File out = new File(ctx.getFilesDir(), "native-extra");
+        if (cachedOut != null && cachedOut.exists() && cachedOut.equals(out)) return cachedOut;
         try {
             out.mkdirs();
             String abi = ctx.getApplicationInfo().nativeLibraryDir;
@@ -54,6 +56,7 @@ public final class NativeLibs {
         } catch (Throwable t) {
             try { android.util.Log.w("DSHMobile", "extra native libs: " + t); } catch (Throwable ignored) {}
         }
+        cachedOut = out;
         return out;
     }
 }
