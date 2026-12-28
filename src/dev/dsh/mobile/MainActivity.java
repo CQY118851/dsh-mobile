@@ -571,7 +571,9 @@ public class MainActivity extends Activity {
         root.setOnApplyWindowInsetsListener(new View.OnApplyWindowInsetsListener() {
             @Override public android.view.WindowInsets onApplyWindowInsets(View v, android.view.WindowInsets in) {
                 if (android.os.Build.VERSION.SDK_INT >= 35) {
-                    android.graphics.Insets i = in.getInsets(android.view.WindowInsets.Type.systemBars() | android.view.WindowInsets.Type.displayCutout());
+                    android.graphics.Insets i = in.getInsets(android.view.WindowInsets.Type.systemBars()
+                            | android.view.WindowInsets.Type.displayCutout()
+                            | android.view.WindowInsets.Type.ime());
                     v.setPadding(i.left, i.top, i.right, i.bottom);
                 }
                 return in;

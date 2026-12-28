@@ -8,6 +8,8 @@ import android.hardware.display.DisplayManager;
 import android.hardware.display.VirtualDisplay;
 import android.media.Image;
 import android.media.ImageReader;
+import android.os.Build;
+import android.os.IBinder;
 import android.os.Looper;
 import android.view.Display;
 import android.view.Surface;
@@ -66,7 +68,26 @@ public class VirtualScreenRunner {
             } catch (Throwable t) {}
             if (dm == null) dm = (DisplayManager) shellCtx.getSystemService(Context.DISPLAY_SERVICE);
             if (dm == null) { write(new File(dir, "display.txt"), "ERR no-display-manager\n"); return; }
-            int[] tiers = new int[]{457, 9, 1, 0};
+            // Focus isolation (API 34+): a trusted display that owns its focus group but must not
+            // steal the top focus from the main display. Without STEAL_TOP_FOCUS_DISABLED, tapping
+            // an EditText on the background screen can pull the system IME onto the main screen.
+            // OWN_DISPLAY_GROUP keeps background tasks in their own display group.
+            int[] tiers;
+            if (Build.VERSION.SDK_INT >= 34) {
+                int trusted = 1 << 10;
+                int ownGroup = 1 << 11;
+                int ownFocus = 1 << 14;
+                int noSteal = 1 << 16;
+                tiers = new int[]{
+                        457 | trusted | ownGroup | ownFocus | noSteal,
+                        457 | trusted | ownFocus | noSteal,
+                        457 | trusted | ownGroup,
+                        457 | trusted,
+                        457, 9, 1, 0
+                };
+            } else {
+                tiers = new int[]{457, 9, 1, 0};
+            }
             VirtualDisplay vd = null;
             int usedFlags = 0;
             StringBuilder errs = new StringBuilder();
@@ -92,9 +113,12 @@ public class VirtualScreenRunner {
             }
             Display disp = vd.getDisplay();
             int id = disp == null ? -1 : disp.getDisplayId();
+            int imePolicy = -1;
+            if (id > 0 && Build.VERSION.SDK_INT >= 31) imePolicy = hideDisplayIme(id);
             write(new File(dir, "display.txt"), id + " " + w + " " + h + " " + usedFlags + "\n");
             writeReadable(new File(liveMetaPath), id + " " + w + " " + h + "\n");
-            System.out.println("display " + id + " flags " + usedFlags);
+            writeReadable(new File(dir, "ime-policy.txt"), imePolicy + "\n");
+            System.out.println("display " + id + " flags " + usedFlags + " imePolicy " + imePolicy);
             File cmdFile = new File(dir, "cmd.txt");
             File resFile = new File(dir, "result.txt");
             long nextFramePoll = 0;
@@ -266,6 +290,41 @@ public class VirtualScreenRunner {
             fos.close();
             f.setReadable(true, false);
         } catch (Throwable t) {}
+    }
+
+    /**
+     * Set the virtual display's IME policy to HIDE (2). Virtual displays default to
+     * FALLBACK_DISPLAY: an EditText there opens the system keyboard on the main display and
+     * steals its IME client. Hiding it keeps the main screen's keyboard/focus untouched; our
+     * text path uses clipboard paste, so background apps still receive text without an IME.
+     * Returns the read-back policy (2 on success), or a negative diagnostic code.
+     */
+    static int hideDisplayIme(int displayId) {
+        try {
+            Class<?> sm = Class.forName("android.os.ServiceManager");
+            IBinder binder = (IBinder) sm.getMethod("getService", String.class).invoke(null, "window");
+            if (binder == null) return -1;
+            Class<?> stub = Class.forName("android.view.IWindowManager$Stub");
+            Object wm = stub.getMethod("asInterface", IBinder.class).invoke(null, binder);
+            Class<?> iwm = Class.forName("android.view.IWindowManager");
+            try {
+                iwm.getMethod("setDisplayImePolicy", int.class, int.class).invoke(wm, displayId, 2);
+                try {
+                    Object p = iwm.getMethod("getDisplayImePolicy", int.class).invoke(wm, displayId);
+                    if (p instanceof Number) return ((Number) p).intValue();
+                } catch (Throwable ignored) {}
+                return 2;
+            } catch (Throwable t) {
+                try {
+                    iwm.getMethod("setShouldShowIme", int.class, boolean.class).invoke(wm, displayId, false);
+                    return 2;
+                } catch (Throwable t2) {
+                    return -2;
+                }
+            }
+        } catch (Throwable t) {
+            return -3;
+        }
     }
 
     static String read(File f) {

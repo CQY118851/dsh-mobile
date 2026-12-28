@@ -11,6 +11,7 @@ async function run(cmd, timeout = 30000) {
   finally { ch.close(); }
 }
 const q = s => `'${String(s).replace(/'/g, `'\\''`)}'`;
+const SCREEN_ARG = { type: 'string', description: 'Background screen id or label for this conversation (omit = active screen)' };
 
 const TOOLS = [
   { name: 'adb_shell', description: 'Run a shell command with ADB shell (uid 2000) privileges via wireless debugging.',
@@ -37,15 +38,16 @@ const TOOLS = [
     inputSchema: { type: 'object', properties: { package: { type: 'string' }, component: { type: 'string' } }, required: ['package'] } },
   { name: 'current_window', description: 'Show the current foreground app / focused window (mCurrentFocus / mFocusedApp) from dumpsys window.', inputSchema: { type: 'object', properties: {} } },
   { name: 'termux_run', description: 'Run a command inside Termux via adb shell (run-as com.termux bash -lc); works without Shizuku while the ADB bridge is connected.', inputSchema: { type: 'object', properties: { command: { type: 'string' }, cwd: { type: 'string' } }, required: ['command'] } },
-  { name: 'vscreen_start', description: 'Start (or reuse) the virtual display bound to the current DSH conversation; each conversation keeps its own screen. Apps launched there do not disturb the main screen. Optional args: width (720), height (1600), dpi (320).', inputSchema: { type: 'object', properties: { width: { type: 'number' }, height: { type: 'number' }, dpi: { type: 'number' } } } },
-  { name: 'vscreen_status', description: 'Show the current conversation id and all session-bound virtual displays.', inputSchema: { type: 'object', properties: {} } },
-  { name: 'vscreen_launch', description: 'Launch an app on the current conversation\'s virtual display: package (launcher activity resolved automatically), component, or action.', inputSchema: { type: 'object', properties: { package: { type: 'string' }, component: { type: 'string' }, action: { type: 'string' } } } },
-  { name: 'vscreen_shot', description: 'Save a screenshot of the current conversation\'s virtual display to /sdcard/Pictures/DSH Mobile/vscreen-<ts>.png and return the path.', inputSchema: { type: 'object', properties: {} } },
-  { name: 'vscreen_tap', description: 'Tap (x,y) on the current conversation\'s virtual display (input -d <display> tap).', inputSchema: { type: 'object', properties: { x: { type: 'number' }, y: { type: 'number' } }, required: ['x', 'y'] } },
-  { name: 'vscreen_swipe', description: 'Swipe on the current conversation\'s virtual display (input -d <display> swipe).', inputSchema: { type: 'object', properties: { x1: { type: 'number' }, y1: { type: 'number' }, x2: { type: 'number' }, y2: { type: 'number' }, ms: { type: 'number' } }, required: ['x1', 'y1', 'x2', 'y2'] } },
-  { name: 'vscreen_text', description: 'Paste text into the current conversation\'s virtual display: sets the app clipboard then sends KEYCODE_PASTE (no IME switch).', inputSchema: { type: 'object', properties: { text: { type: 'string' } }, required: ['text'] } },
-  { name: 'vscreen_key', description: 'Send a keyevent to the current conversation\'s virtual display (e.g. KEYCODE_BACK).', inputSchema: { type: 'object', properties: { keycode: { type: 'string' } }, required: ['keycode'] } },
-  { name: 'vscreen_stop', description: 'Stop the virtual display bound to the current conversation (other conversations keep theirs).', inputSchema: { type: 'object', properties: {} } },
+  { name: 'vscreen_start', description: 'Start (or reuse) a background virtual display for the current DSH conversation. By default reuses the active screen; pass new:true (optional label) to open an ADDITIONAL screen for the same conversation. Apps launched there do not disturb the main screen. Optional args: width (720), height (1600), dpi (320).', inputSchema: { type: 'object', properties: { width: { type: 'number' }, height: { type: 'number' }, dpi: { type: 'number' }, new: { type: 'boolean' }, label: { type: 'string' } } } },
+  { name: 'vscreen_status', description: 'Show the active conversation, all background screens (ids/labels/display ids/liveness), and the global runner list. Each conversation can have multiple screens.', inputSchema: { type: 'object', properties: {} } },
+  { name: 'vscreen_select', description: 'Select a conversation\'s active background screen by id or label. Subsequent vscreen_* calls without "screen" target it, and the chat preview/mirror follow it.', inputSchema: { type: 'object', properties: { screen: SCREEN_ARG }, required: ['screen'] } },
+  { name: 'vscreen_launch', description: 'Launch an app on the current conversation\'s background screen (or target screen): package (launcher activity resolved automatically), component, or action.', inputSchema: { type: 'object', properties: { package: { type: 'string' }, component: { type: 'string' }, action: { type: 'string' }, screen: SCREEN_ARG } } },
+  { name: 'vscreen_shot', description: 'Save a screenshot of a background screen to /sdcard/Pictures/DSH Mobile/vscreen-<ts>.png and return the path.', inputSchema: { type: 'object', properties: { screen: SCREEN_ARG } } },
+  { name: 'vscreen_tap', description: 'Tap (x,y) on a background screen (input -d <display> tap).', inputSchema: { type: 'object', properties: { x: { type: 'number' }, y: { type: 'number' }, screen: SCREEN_ARG }, required: ['x', 'y'] } },
+  { name: 'vscreen_swipe', description: 'Swipe on a background screen (input -d <display> swipe).', inputSchema: { type: 'object', properties: { x1: { type: 'number' }, y1: { type: 'number' }, x2: { type: 'number' }, y2: { type: 'number' }, ms: { type: 'number' }, screen: SCREEN_ARG }, required: ['x1', 'y1', 'x2', 'y2'] } },
+  { name: 'vscreen_text', description: 'Paste text into a background screen: sets the app clipboard then sends KEYCODE_PASTE (no IME switch).', inputSchema: { type: 'object', properties: { text: { type: 'string' }, screen: SCREEN_ARG }, required: ['text'] } },
+  { name: 'vscreen_key', description: 'Send a keyevent to a background screen (e.g. KEYCODE_BACK). screen selects id/label; default active.', inputSchema: { type: 'object', properties: { keycode: { type: 'string' }, screen: SCREEN_ARG }, required: ['keycode'] } },
+  { name: 'vscreen_stop', description: 'Stop one background screen (screen id/label, default active), or all screens of the current conversation with all:true. Other conversations keep theirs.', inputSchema: { type: 'object', properties: { screen: SCREEN_ARG, all: { type: 'boolean' } } } },
 ];
 
 // One virtual display per DSH conversation. The app reports the visible session id and the
@@ -94,29 +96,82 @@ function liveFresh(entry) {
   try { return Date.now() - fs.statSync(entry.live).mtimeMs < 6000; } catch { return false; }
 }
 function sleep(ms) { return new Promise(resolve => setTimeout(resolve, ms)); }
+// A session's background screens. Legacy registries stored one screen object directly under
+// sessions[session]; newer registries store {activeId, screens:[...]}. Both forms are accepted.
+function normalizeScreens(raw, session) {
+  if (!raw || typeof raw !== 'object') return null;
+  if (Array.isArray(raw.screens)) {
+    const screens = raw.screens.filter(e => e && typeof e === 'object' && Number(e.displayId) > 0);
+    if (!screens.length) return null;
+    let activeId = String(raw.activeId || '');
+    if (!screens.some(e => String(e.id) === activeId)) activeId = String(screens[0].id || '');
+    return { sessionId: String(raw.sessionId || session), activeId, screens };
+  }
+  const id = Number(raw.displayId);
+  if (!(id > 0)) return null;
+  const sid = String(raw.id || 'legacy');
+  const label = String(raw.label || (sid === 'legacy' ? '主屏' : sid));
+  return {
+    sessionId: String(raw.sessionId || session), activeId: sid,
+    screens: [{ ...raw, id: sid, label, legacy: raw.legacy === true }],
+  };
+}
+function sessionState(reg, session) {
+  return normalizeScreens(reg.sessions[session], session);
+}
+function persistState(reg, state) {
+  if (state && state.screens && state.screens.length) reg.sessions[state.sessionId] = state;
+  else if (state) delete reg.sessions[state.sessionId];
+}
+function findScreen(state, selector) {
+  if (!state) return null;
+  const s = selector == null ? '' : String(selector).trim();
+  if (s) {
+    return state.screens.find(e => String(e.id) === s) || state.screens.find(e => String(e.label) === s) || null;
+  }
+  return state.screens.find(e => String(e.id) === String(state.activeId)) || state.screens[0] || null;
+}
+function screenSummary(s) {
+  if (!s) return '';
+  return 'id=' + s.id + ' label=' + JSON.stringify(s.label || s.id) + ' display #' + (elementId(s) > 0 ? elementId(s) : '?');
+}
 async function activeEntry(args) {
   const session = sessionFromArgs(args) || readActiveSession();
   if (!session) return { error: 'ERROR: 当前页面没有识别到对话会话（active-session 为空）；等页面加载完成后再试。' };
   const reg = readRegistry();
-  const entry = reg.sessions[session];
-  if (!entry) return { error: `ERROR: 当前对话 ${session} 还没有后台屏；先调用 vscreen_start。`, session };
-  if (!liveFresh(entry) && !(await runnerAlive(entry))) {
-    delete reg.sessions[session];
-    writeRegistry(reg);
-    return { error: `ERROR: 当前对话 ${session} 的后台屏进程已停止，已清理；请重新调用 vscreen_start。`, session };
+  let state = sessionState(reg, session);
+  if (!state) return { error: `ERROR: 当前对话 ${session} 还没有后台屏；先调用 vscreen_start。`, session };
+  const entry = findScreen(state, args && args.screen);
+  if (!entry) {
+    return { error: `ERROR: 当前对话 ${session} 没有选中/匹配的后台屏 ${JSON.stringify(args && args.screen)}；现有：` + state.screens.map(screenSummary).join('; '), session, screens: state.screens };
   }
-  return { session, entry, displayId: elementId(entry), port: null, reg };
+  if (!(elementId(entry) > 0)) {
+    state.screens = state.screens.filter(e => e !== entry);
+    persistState(reg, state);
+    writeRegistry(reg);
+    return { error: `ERROR: 后台屏 ${screenSummary(entry)} 的 display id 无效，已清理。`, session };
+  }
+  if (!liveFresh(entry) && !(await runnerAlive(entry))) {
+    state.screens = state.screens.filter(e => e !== entry);
+    if (state.activeId === entry.id && state.screens.length) state.activeId = String(state.screens[0].id);
+    persistState(reg, state);
+    writeRegistry(reg);
+    return { error: `ERROR: 后台屏 ${screenSummary(entry)} 已停止，已清理；请重新调用 vscreen_start。`, session, screens: state.screens };
+  }
+  return { session, entry, displayId: elementId(entry), screenId: String(entry.id), screenLabel: String(entry.label || entry.id), state, screens: state.screens, port: null, reg };
 }
 async function runnerAlive(entry) {
   if (!entry || !entry.dir) return false;
   try {
-    const r = await run('ps -A -o ARGS 2>/dev/null | grep -F ' + q(entry.dir) + ' | grep -v grep | head -1', 8000);
+    // Match the exact runner argument (space-delimited) so /data/local/tmp/dsh_vscreen does not
+    // match /data/local/tmp/dsh_vscreen_bili or a per-session subdirectory.
+    const r = await run('ps -A -o ARGS 2>/dev/null | grep -F ' + q(' ' + entry.dir + ' ') + ' | grep -v grep | head -1', 8000);
     return String(r.text || '').includes(entry.dir);
   } catch { return false; }
 }
 function elementId(entry) {
   const n = Number(entry && entry.displayId);
-  return Number.isFinite(n) && n >= 0 ? Math.trunc(n) : -1;
+  return Number.isFinite(n) && n > 0 ? Math.trunc(n) : -1;
 }
 async function setClipboard(text) {
   try {
@@ -202,31 +257,55 @@ async function handleCall(name, args) {
       const session = sessionFromArgs(args) || readActiveSession();
       if (!session) return { text: 'ERROR: 当前页面没有识别到对话会话（active-session 为空）；等页面加载完成后再试。', port: null };
       const reg = readRegistry();
-      let entry = reg.sessions[session];
-      if (entry && (liveFresh(entry) || await runnerAlive(entry))) {
-        return { text: 'already running (session ' + session + '): display #' + elementId(entry) + ' live=' + entry.live, port: null };
+      let state = sessionState(reg, session) || { sessionId: session, activeId: '', screens: [] };
+      const requestedLabel = args.label != null ? String(args.label).trim() : '';
+      const requestedScreen = args.screen != null ? String(args.screen).trim() : '';
+      const makeNew = args.new === true || args.new === 'true';
+      let target = null;
+      if (!makeNew) target = findScreen(state, requestedScreen || requestedLabel || null);
+      if (!makeNew && !target && requestedScreen) {
+        return { text: 'ERROR: 没有找到后台屏 ' + JSON.stringify(requestedScreen) + '（session ' + session + '）；现有：' + state.screens.map(screenSummary).join('; '), port: null };
       }
-      if (entry && entry.dir) {
-        try { await run('echo stop > ' + q(entry.dir + '/cmd.txt') + '; sleep 0.5', 5000); } catch {}
-        delete reg.sessions[session];
+      if (target && elementId(target) > 0 && (liveFresh(target) || await runnerAlive(target))) {
+        state.activeId = String(target.id);
+        persistState(reg, state);
+        writeRegistry(reg);
+        return { text: 'already running (session ' + session + '): ' + screenSummary(target) + ' live=' + (target.live || '') + ' screens=' + state.screens.length, port: null };
+      }
+      const staleLabel = target ? String(target.label || '') : '';
+      if (target) {
+        if (target.dir) { try { await run('echo stop > ' + q(target.dir + '/cmd.txt') + '; sleep 0.4', 5000); } catch {} }
+        state.screens = state.screens.filter(e => e !== target);
+        if (state.activeId === target.id) state.activeId = state.screens.length ? String(state.screens[0].id) : '';
+        persistState(reg, state);
         writeRegistry(reg);
       }
       const w = Math.round(Number(args.width) || 720), h = Math.round(Number(args.height) || 1600), dpi = Math.round(Number(args.dpi) || 320);
       const safe = safeSession(session);
-      const dir = VDIR_ROOT + '/sessions/' + safe;
-      const previewDir = PREVIEW_ROOT + '/' + safe;
+      let label = requestedLabel || (target ? staleLabel : '');
+      if (!label) label = state.screens.length === 0 ? '主屏' : '分屏 ' + (state.screens.length + 1);
+      if (state.screens.some(e => String(e.label) === label)) {
+        return { text: 'ERROR: 后台屏标签 ' + JSON.stringify(label) + ' 已被占用；请换一个 label 或直接使用已有屏。', port: null };
+      }
+      let n = state.screens.length + 1;
+      while (state.screens.some(e => String(e.id) === 's' + n)) n++;
+      const id = 's' + n;
+      const dir = VDIR_ROOT + '/sessions/' + safe + '/' + id;
+      const previewDir = PREVIEW_ROOT + '/' + safe + '/' + id;
       const live = previewDir + '/live.jpg';
       const meta = previewDir + '/meta.txt';
-      const label = 'dsh-' + safe.slice(0, 24);
-      const cmd = `APK=$(pm path dev.dsh.mobile | cut -d: -f2); mkdir -p ${q(dir)} ${q(previewDir)}; rm -f ${q(dir)}/display.txt ${q(dir)}/result.txt ${q(dir)}/cmd.txt; (CLASSPATH=$APK nohup app_process /system/bin dev.dsh.mobile.VirtualScreenRunner ${w} ${h} ${dpi} ${q(dir)} ${q(previewDir)} ${q(label)} > ${q(dir)}/log.txt 2>&1 < /dev/null &); sleep 3; chmod -R a+rX ${q(previewDir)} 2>/dev/null; cat ${q(dir)}/display.txt 2>/dev/null || echo NO_DISPLAY; tail -2 ${q(dir)}/log.txt 2>/dev/null`;
+      const runnerLabel = 'dsh-' + safe.slice(0, 18) + '-' + id;
+      const cmd = `APK=$(pm path dev.dsh.mobile | cut -d: -f2); mkdir -p ${q(dir)} ${q(previewDir)}; rm -f ${q(dir)}/display.txt ${q(dir)}/result.txt ${q(dir)}/cmd.txt; (CLASSPATH=$APK nohup app_process /system/bin dev.dsh.mobile.VirtualScreenRunner ${w} ${h} ${dpi} ${q(dir)} ${q(previewDir)} ${q(runnerLabel)} > ${q(dir)}/log.txt 2>&1 < /dev/null &); sleep 3; chmod -R a+rX ${q(previewDir)} 2>/dev/null; cat ${q(dir)}/display.txt 2>/dev/null || echo NO_DISPLAY; tail -2 ${q(dir)}/log.txt 2>/dev/null`;
       const r = await run(cmd, 30000);
       const m = String(r.text || '').match(/(?:^|\n)\s*(\d+)\s+(\d+)\s+(\d+)\s+(\d+)/);
       if (!m) return { text: 'ERROR: 后台屏启动失败\n' + (r.text || ''), port: r.port };
       const displayId = parseInt(m[1], 10);
-      entry = { sessionId: session, displayId, width: w, height: h, dpi, dir, previewDir, live, meta, updatedAt: Date.now(), legacy: false };
-      reg.sessions[session] = entry;
+      const entry = { sessionId: session, id, label, displayId, width: w, height: h, dpi, dir, previewDir, live, meta, runnerLabel, createdAt: Date.now(), updatedAt: Date.now(), legacy: false };
+      state.screens.push(entry);
+      state.activeId = id;
+      persistState(reg, state);
       writeRegistry(reg);
-      return { text: 'started (session ' + session + '): display #' + displayId + ' live=' + live + ' dir=' + dir + '\n' + (r.text || ''), port: r.port };
+      return { text: 'started (session ' + session + '): ' + screenSummary(entry) + ' active; screens=' + state.screens.length + ' live=' + live + ' dir=' + dir + '\n' + (r.text || ''), port: r.port };
     }
     case 'vscreen_status': {
       const session = readActiveSession();
@@ -236,14 +315,34 @@ async function handleCall(name, args) {
       if (caller) lines.push('caller session: ' + caller);
       if (!session) lines.push('active session: (unknown)');
       else {
-        const e = reg.sessions[session];
-        lines.push('active session: ' + session + (e ? ' -> display #' + elementId(e) + ' liveFresh=' + liveFresh(e) + (e.legacy ? ' legacy=true' : '') : ' -> (no background screen)'));
+        const st = sessionState(reg, session);
+        lines.push('active session: ' + session + (st ? ' -> ' + st.screens.length + ' screen(s), active=' + st.activeId : ' -> (no background screen)'));
       }
-      for (const [sid, e] of Object.entries(reg.sessions)) {
-        lines.push('- ' + sid + ': display #' + elementId(e) + ' live=' + (e.live || '') + ' fresh=' + liveFresh(e) + (e.legacy ? ' legacy=true' : ''));
+      for (const [sid, raw] of Object.entries(reg.sessions)) {
+        const st = normalizeScreens(raw, sid);
+        if (!st) { lines.push('- ' + sid + ': (invalid registry entry)'); continue; }
+        lines.push('- ' + sid + ' active=' + st.activeId);
+        for (const e of st.screens) {
+          lines.push('   ' + (String(e.id) === st.activeId ? '[active] ' : '') + screenSummary(e) + ' liveFresh=' + liveFresh(e) + (e.legacy ? ' legacy=true' : ''));
+        }
       }
       const chk = await run('ps -A -o PID,ARGS 2>/dev/null | grep VirtualScreenRunner | grep -v grep | head -8', 10000);
       return { text: lines.join('\n') + '\n' + (chk.text || ''), port: chk.port };
+    }
+    case 'vscreen_select': {
+      const session = sessionFromArgs(args) || readActiveSession();
+      if (!session) return { text: 'ERROR: 当前页面没有识别到对话会话（active-session 为空）；等页面加载完成后再试。', port: null };
+      const state = sessionState(readRegistry(), session);
+      if (!state) return { text: 'ERROR: 当前对话 ' + session + ' 还没有后台屏；先调用 vscreen_start。', port: null };
+      const wanted = args.screen == null ? '' : String(args.screen).trim();
+      if (!wanted) return { text: 'ERROR: 需要 screen（后台屏 id 或 label）。', port: null };
+      const target = findScreen(state, wanted);
+      if (!target) return { text: 'ERROR: 没有找到后台屏 ' + JSON.stringify(wanted) + '；现有：' + state.screens.map(screenSummary).join('; '), port: null };
+      state.activeId = String(target.id);
+      const reg = readRegistry();
+      persistState(reg, state);
+      writeRegistry(reg);
+      return { text: 'selected active screen (session ' + session + '): ' + screenSummary(target) + '; screens=' + state.screens.length, port: null };
     }
     case 'vscreen_launch': {
       const s = await activeEntry(args);
@@ -292,12 +391,31 @@ async function handleCall(name, args) {
       const session = sessionFromArgs(args) || readActiveSession();
       if (!session) return { text: 'ERROR: 当前页面没有识别到对话会话（active-session 为空）', port: null };
       const reg = readRegistry();
-      const entry = reg.sessions[session];
-      if (!entry) return { text: '当前对话没有后台屏', port: null };
-      const r = await run(`echo stop > ${q(entry.dir + '/cmd.txt')}; sleep 1; cat ${q(entry.dir + '/result.txt')} 2>/dev/null; echo`, 10000);
-      delete reg.sessions[session];
+      const state = sessionState(reg, session);
+      if (!state) return { text: '当前对话没有后台屏', port: null };
+      const all = args.all === true || args.all === 'true';
+      const selector = args.screen != null ? String(args.screen).trim() : '';
+      let targets;
+      if (all) targets = state.screens.slice();
+      else {
+        const selected = findScreen(state, selector || null);
+        if (!selected) return { text: 'ERROR: 没有找到后台屏 ' + JSON.stringify(selector) + '；现有：' + state.screens.map(screenSummary).join('; '), port: null };
+        targets = [selected];
+      }
+      const stopped = [];
+      let r = { text: '', port: null };
+      for (const entry of targets) {
+        try {
+          r = await run(`echo stop > ${q(entry.dir + '/cmd.txt')}; sleep 0.9; cat ${q(entry.dir + '/result.txt')} 2>/dev/null; echo`, 10000);
+        } catch {}
+        stopped.push(screenSummary(entry));
+      }
+      state.screens = state.screens.filter(e => !targets.includes(e));
+      if (!state.screens.length) state.activeId = '';
+      else if (!state.screens.some(e => String(e.id) === String(state.activeId))) state.activeId = String(state.screens[0].id);
+      persistState(reg, state);
       writeRegistry(reg);
-      return { text: 'stopped (session ' + session + ')\n' + (r.text || ''), port: r.port };
+      return { text: 'stopped ' + stopped.length + ' screen(s) (session ' + session + '): ' + stopped.join('; ') + '\nremaining=' + state.screens.length + '\n' + (r.text || ''), port: r.port };
     }
     default: throw new Error('unknown tool ' + name);
   }

@@ -24,6 +24,7 @@ import android.widget.TextView;
 import android.widget.Toast;
 
 import org.json.JSONObject;
+import org.json.JSONArray;
 
 import java.io.File;
 import java.util.concurrent.ExecutorService;
@@ -158,6 +159,8 @@ public class VscreenMirrorActivity extends Activity {
         actions.addView(pill("返回键", false, new View.OnClickListener() { @Override public void onClick(View v) { sendKey("KEYCODE_BACK"); } }));
         TextView gap2 = new TextView(this); gap2.setLayoutParams(new LinearLayout.LayoutParams((int) dp(8), 1)); actions.addView(gap2);
         actions.addView(pill("主页", false, new View.OnClickListener() { @Override public void onClick(View v) { sendKey("KEYCODE_HOME"); } }));
+        TextView gap3 = new TextView(this); gap3.setLayoutParams(new LinearLayout.LayoutParams((int) dp(8), 1)); actions.addView(gap3);
+        actions.addView(pill("切换屏幕", false, new View.OnClickListener() { @Override public void onClick(View v) { showScreenChooser(); } }));
         root.addView(actions, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
         // Preview card on the DSH light-gray canvas.
@@ -203,7 +206,7 @@ public class VscreenMirrorActivity extends Activity {
                     return true;
                 }
                 if (action == MotionEvent.ACTION_UP) {
-                    if (displayId < 0) { Toast.makeText(VscreenMirrorActivity.this, "后台屏未运行", Toast.LENGTH_SHORT).show(); return true; }
+                    if (displayId <= 0) { Toast.makeText(VscreenMirrorActivity.this, "后台屏未运行", Toast.LENGTH_SHORT).show(); return true; }
                     float x = e.getX(), y = e.getY();
                     float[] p1 = mapTouch(downX, downY);
                     float[] p2 = mapTouch(x, y);
@@ -250,12 +253,12 @@ public class VscreenMirrorActivity extends Activity {
     }
 
     void sendKey(String key) {
-        if (displayId < 0) { Toast.makeText(this, "后台屏未运行", Toast.LENGTH_SHORT).show(); return; }
+        if (displayId <= 0) { Toast.makeText(this, "后台屏未运行", Toast.LENGTH_SHORT).show(); return; }
         sendCmd("input -d " + displayId + " keyevent " + key);
     }
 
     void sendText(final String text) {
-        if (displayId < 0) { Toast.makeText(this, "后台屏未运行", Toast.LENGTH_SHORT).show(); return; }
+        if (displayId <= 0) { Toast.makeText(this, "后台屏未运行", Toast.LENGTH_SHORT).show(); return; }
         if (text == null || text.isEmpty()) return;
         try {
             android.content.ClipboardManager cm = (android.content.ClipboardManager) getSystemService(android.content.Context.CLIPBOARD_SERVICE);
@@ -297,6 +300,48 @@ public class VscreenMirrorActivity extends Activity {
                 })
                 .setNegativeButton("取消", null)
                 .show();
+    }
+
+    void showScreenChooser() {
+        try {
+            JSONArray screens = VscreenRegistry.screens(this, sessionId);
+            if (screens == null || screens.length() == 0) {
+                Toast.makeText(this, "当前对话没有后台屏", Toast.LENGTH_SHORT).show();
+                return;
+            }
+            JSONObject state = VscreenRegistry.sessionState(this, sessionId);
+            String activeId = state == null ? "" : state.optString("activeId", "");
+            CharSequence[] labels = new CharSequence[screens.length()];
+            final String[] ids = new String[screens.length()];
+            int activeIndex = 0;
+            for (int i = 0; i < screens.length(); i++) {
+                JSONObject e = screens.optJSONObject(i);
+                if (e == null) { labels[i] = "?"; ids[i] = ""; continue; }
+                ids[i] = e.optString("id", "");
+                String label = e.optString("label", ids[i]);
+                int did = e.optInt("displayId", -1);
+                labels[i] = (ids[i].equals(activeId) ? "● " : "○ ") + label + " · #" + did + " (" + ids[i] + ")";
+                if (ids[i].equals(activeId)) activeIndex = i;
+            }
+            final int preselect = activeIndex;
+            new AlertDialog.Builder(this)
+                    .setTitle("切换后台屏")
+                    .setSingleChoiceItems(labels, preselect, new DialogInterface.OnClickListener() {
+                        @Override public void onClick(DialogInterface d, int which) {
+                            String id = ids[which];
+                            if (id != null && !id.isEmpty() && VscreenRegistry.select(VscreenMirrorActivity.this, sessionId, id)) {
+                                displayId = -1;
+                                lastFrameMtime = -1;
+                                Toast.makeText(VscreenMirrorActivity.this, "已切换到 " + id, Toast.LENGTH_SHORT).show();
+                            }
+                            d.dismiss();
+                        }
+                    })
+                    .setNegativeButton("取消", null)
+                    .show();
+        } catch (Throwable t) {
+            Toast.makeText(this, "读取后台屏列表失败", Toast.LENGTH_SHORT).show();
+        }
     }
 
     final Runnable poll = new Runnable() {
@@ -347,7 +392,8 @@ public class VscreenMirrorActivity extends Activity {
                     displayId = -1;
                     lastFrameMtime = -1;
                 }
-                if (displayId >= 0 && fresh) info.setText("显示 #" + displayId + " · 点按=触摸 · 滑动=拖动 · 返回对话不停止后台屏");
+                String label = entry == null ? "" : entry.optString("label", "");
+                if (displayId > 0 && fresh) info.setText((label.isEmpty() ? "" : label + " · ") + "显示 #" + displayId + " · 点按=触摸 · 滑动=拖动");
                 else info.setText("后台屏未运行或已停止");
             } catch (Throwable t) {}
             try { handler.postDelayed(this, 500); } catch (Throwable t) {}
