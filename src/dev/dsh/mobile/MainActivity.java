@@ -442,6 +442,7 @@ public class MainActivity extends Activity {
                 injectBalanceBadge(view);
                 injectSessionReporter(view);
                 injectReplyNotifier(view);
+                injectQuoteSpacing(view);
                 String h = url == null ? "" : url;
                 String lip = lanIp();
                 boolean enginePage = h.contains("127.0.0.1:" + PORT) || h.contains("localhost:" + PORT) || (lip != null && h.contains(lip + ":" + PORT));
@@ -1934,6 +1935,21 @@ public class MainActivity extends Activity {
                 + "tick();window.__dshSessionReporterTimer=setInterval(tick,800);"
                 + "})();";
         try { v.evaluateJavascript(js, null); } catch (Throwable t) {}
+    }
+
+    /** Move the web "引用" pill away from Android's native selection/copy action bar. */
+    void injectQuoteSpacing(WebView v) {
+        if (v == null) return;
+        try {
+            java.io.InputStream in = getResources().openRawResource(R.raw.quote_spacing);
+            java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
+            byte[] b = new byte[4096];
+            int n;
+            while ((n = in.read(b)) > 0) out.write(b, 0, n);
+            in.close();
+            String js = new String(out.toByteArray(), java.nio.charset.StandardCharsets.UTF_8);
+            v.evaluateJavascript(js, null);
+        } catch (Throwable t) { dlog("quote spacing inject: " + t); }
     }
 
     /** Android notification when the assistant finishes a reply while the app is in the background. */
