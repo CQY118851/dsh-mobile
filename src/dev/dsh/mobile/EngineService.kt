@@ -4,8 +4,16 @@ import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.Service
+import android.content.BroadcastReceiver
+import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
+import android.database.ContentObserver
+import android.os.Build
+import android.os.Handler
 import android.os.IBinder
+import android.os.Looper
+import android.provider.Settings
 import java.io.BufferedReader
 import java.io.File
 import java.io.FileInputStream
@@ -26,6 +34,8 @@ class EngineService : Service() {
 
     @Volatile
     private var offlineAgent: Process? = null
+    private var sceneObserver: ContentObserver? = null
+    private var sceneReceiver: BroadcastReceiver? = null
 
     override fun onCreate() {
         super.onCreate()
@@ -43,6 +53,32 @@ class EngineService : Service() {
             startForeground(NOTIF_ID, b.build())
         } catch (t: Throwable) {
         }
+        try {
+            if (SceneRepair.isSceneInstalled(applicationContext)) {
+                SceneRepair.startIfNeeded(applicationContext)
+                if (sceneObserver == null) {
+                    val obs = object : ContentObserver(Handler(Looper.getMainLooper())) {
+                        override fun onChange(selfChange: Boolean) {
+                            try { SceneRepair.maybeAutoRepair(applicationContext, "adb-wifi-setting") } catch (t: Throwable) {}
+                        }
+                    }
+                    contentResolver.registerContentObserver(Settings.Global.getUriFor("adb_wifi_enabled"), false, obs)
+                    sceneObserver = obs
+                }
+                if (sceneReceiver == null) {
+                    val receiver = object : BroadcastReceiver() {
+                        override fun onReceive(context: Context?, intent: Intent?) {
+                            try { SceneRepair.maybeAutoRepair(applicationContext, "user-present") } catch (t: Throwable) {}
+                        }
+                    }
+                    val filter = IntentFilter(Intent.ACTION_USER_PRESENT)
+                    if (Build.VERSION.SDK_INT >= 33) registerReceiver(receiver, filter, Context.RECEIVER_NOT_EXPORTED)
+                    else registerReceiver(receiver, filter)
+                    sceneReceiver = receiver
+                }
+                SceneRepair.maybeAutoRepair(applicationContext, "service-start")
+            }
+        } catch (t: Throwable) {}
         // intent == null means Android re-created the sticky service after the process was killed: warm the engine again
         val auto = intent == null || intent.getBooleanExtra("autoStart", false)
         if (auto) {
@@ -116,6 +152,10 @@ class EngineService : Service() {
     override fun onDestroy() {
         try { offlineAgent?.destroy() } catch (t: Throwable) {}
         offlineAgent = null
+        try { sceneObserver?.let { contentResolver.unregisterContentObserver(it) } } catch (t: Throwable) {}
+        try { sceneReceiver?.let { unregisterReceiver(it) } } catch (t: Throwable) {}
+        sceneObserver = null
+        sceneReceiver = null
         super.onDestroy()
     }
 

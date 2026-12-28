@@ -1,6 +1,7 @@
 package dev.dsh.mobile;
 
 import android.content.Intent;
+import android.content.Context;
 import android.content.pm.PackageManager;
 import android.os.Handler;
 import android.os.Looper;
@@ -281,20 +282,25 @@ public class DeviceBridge {
 
     /** Run a shell command through the embedded wireless-ADB channel (adb-cli.mjs + node), no Shizuku needed. */
     String runEmbeddedAdb(String cmd, int timeoutMs) {
+        return runEmbeddedAdb(app, cmd, timeoutMs);
+    }
+
+    static String runEmbeddedAdb(Context ctx, String cmd, int timeoutMs) {
         try {
-            File nodeExe = new File(app.getApplicationInfo().nativeLibraryDir, "libnodejs.so");
-            File cli = new File(app.getFilesDir(), "home/adb-lib/adb-cli.mjs");
+            File filesDir = ctx.getFilesDir();
+            File nodeExe = new File(ctx.getApplicationInfo().nativeLibraryDir, "libnodejs.so");
+            File cli = new File(filesDir, "home/adb-lib/adb-cli.mjs");
             if (!nodeExe.exists() || !cli.exists()) return "{\"error\":\"embedded_adb_unavailable\"}";
             String[] c = new String[]{nodeExe.getAbsolutePath(), cli.getAbsolutePath(), cmd};
             ProcessBuilder pb = new ProcessBuilder(c);
-            File home = new File(app.getFilesDir(), "home");
+            File home = new File(filesDir, "home");
             pb.directory(home);
             Map<String, String> env = pb.environment();
-            File extraNativeLibs = NativeLibs.ensureExtraLibs(app);
+            File extraNativeLibs = NativeLibs.ensureExtraLibs(ctx);
             env.put("LD_LIBRARY_PATH", extraNativeLibs.getAbsolutePath() + ":" + nodeExe.getParent());
             env.put("HOME", home.getAbsolutePath());
             env.put("ADB_TIMEOUT", String.valueOf(Math.max(1500, timeoutMs - 2500)));
-            env.put("TMPDIR", new File(app.getFilesDir(), "cache/tmp").getAbsolutePath());
+            env.put("TMPDIR", new File(filesDir, "cache/tmp").getAbsolutePath());
             Process p = pb.start();
             ByteArrayOutputStream outB = new ByteArrayOutputStream(), errB = new ByteArrayOutputStream();
             Thread tOut = pump(p.getInputStream(), outB);
