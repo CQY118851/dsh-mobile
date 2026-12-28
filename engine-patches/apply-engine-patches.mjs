@@ -16,7 +16,7 @@ if (!fs.existsSync(path.join(dstRoot, '@deepseek-ai/dsh/package.json'))) {
 }
 try {
   const v = JSON.parse(fs.readFileSync(path.join(dstRoot, '@deepseek-ai/dsh/package.json'), 'utf8')).version
-  if (!String(v).startsWith('0.3.0-rc.5')) console.warn(`[engine-patches] warning: engine version ${v} (patches target 0.3.0-rc.5)`)
+  if (!String(v).startsWith('0.4.0-rc.')) console.warn(`[engine-patches] warning: engine version ${v} (patches target 0.4.0-rc.x)`)
 } catch {}
 
 let count = 0

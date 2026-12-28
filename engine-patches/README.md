@@ -1,6 +1,6 @@
 # DSH Mobile 引擎补丁
 
-这些文件是 DSH Mobile 在官方 `@deepseek-ai/dsh` **0.3.0-rc.5** 之上做的最小 Android 兼容补丁，
+这些文件是 DSH Mobile 在官方 `@deepseek-ai/dsh` **0.4.0-rc.1** 之上做的最小 Android 兼容补丁，
 以完整文件形式保存在 `node_modules/` 镜像目录里，可重复应用到任意同版本引擎树：
 
 ```sh
@@ -23,5 +23,5 @@ node engine-patches/apply-engine-patches.mjs /data/data/dev.dsh.mobile/files/eng
 
 - 这些补丁只影响运行在 Android 沙箱里的引擎，不改变模型行为。
 - 后台屏会话归属依赖本补丁；升级引擎或重装引擎后请重新执行本脚本，否则多开后屏幕可能回退绑定到当前可见对话。
-- 官方升级引擎版本后，需要按同样思路重新核对/移植补丁（文件结构可能变化）。
+- 官方升级引擎版本后，升级到新版本时已按 0.4.0-rc.1 重新核对/移植（2026-12-29）。
 - 补丁文件是完整的 `lib/*.js`，仓库里保存的是文件而不是 diff，便于直接替换。
