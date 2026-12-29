@@ -217,7 +217,7 @@ class EngineService : Service() {
                 val cmd = ArrayList<String>()
                 cmd.add(nodeExe)
                 cmd.add("--expose-internals")
-                cmd.add("--max-old-space-size=768")
+                cmd.add("--max-old-space-size=2048")
                 cmd.add("--network-family-autoselection-attempt-timeout=1500")
                 cmd.add(File(engineDir, "node_modules/@deepseek-ai/dsh/lib/bin.js").absolutePath)
                 cmd.add("--profile"); cmd.add("web"); cmd.add("--no-open"); cmd.add("--port"); cmd.add(PORT.toString())
@@ -246,7 +246,7 @@ class EngineService : Service() {
                 env["DSH_ANDROID_LOCALE"] = java.util.Locale.getDefault().toLanguageTag()
                 env["DSH_TELEMETRY_DISABLED"] = "1"
                 env["DSH_PERMISSION_MODE"] = "danger-full-access"
-                var nodeOptions = "--max-old-space-size=768 --network-family-autoselection-attempt-timeout=1500"
+                var nodeOptions = "--max-old-space-size=2048 --network-family-autoselection-attempt-timeout=1500"
                 val cacheFlusher = StartupTune.ensureCompileCacheFlusher(filesDir)
                 if (cacheFlusher != null) nodeOptions += " --require " + cacheFlusher.absolutePath
                 env["NODE_OPTIONS"] = nodeOptions
@@ -305,6 +305,7 @@ class EngineService : Service() {
         const val NOTIF_ID = 1001
         const val CHANNEL_ID = "dsh_mobile_engine"
         const val PORT = 38471
+        @JvmField
         val starting = AtomicBoolean(false)
         /** Set while the Activity is deliberately killing/replacing the engine, so the watchdog stays out of the way. */
         @Volatile

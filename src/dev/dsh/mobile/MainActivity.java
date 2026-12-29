@@ -3042,6 +3042,7 @@ public class MainActivity extends Activity {
     }
 
     void runEngine() {
+        boolean ownedEngineStart = false;
         try {
             StartupTune.optimizeProfile(filesDir);
             File engineDir = new File(filesDir, "engine");
@@ -3126,6 +3127,44 @@ public class MainActivity extends Activity {
                 return;
             }
 
+            // Single-instance guard shared with EngineService. Only the CAS winner may spawn an
+            // engine; the other starter waits for its URL/port or for the start slot to free up.
+            long acquireDeadline = System.currentTimeMillis() + 60000;
+            while (System.currentTimeMillis() < acquireDeadline) {
+                String u1 = readText(new File(filesDir, "engine-url.txt"));
+                if (u1 != null && u1.startsWith("http://") && u1.contains(":" + PORT + "/") && portOpen(PORT)) {
+                    engineAlive = true;
+                    pendingHomeCheck = true;
+                    loadEngineUrl(u1.trim());
+                    return;
+                }
+                if (EngineService.starting.compareAndSet(false, true)) {
+                    ownedEngineStart = true;
+                    break;
+                }
+                if (current == null) return;
+                try { Thread.sleep(250); } catch (InterruptedException ie) { break; }
+            }
+            if (!ownedEngineStart) {
+                setStatus("正在等待引擎就绪…");
+                return;
+            }
+            try {
+                String u2 = readText(new File(filesDir, "engine-url.txt"));
+                if (u2 != null && u2.startsWith("http://") && u2.contains(":" + PORT + "/") && portOpen(PORT)) {
+                    EngineService.starting.set(false);
+                    ownedEngineStart = false;
+                    engineAlive = true;
+                    pendingHomeCheck = true;
+                    loadEngineUrl(u2.trim());
+                    return;
+                }
+                if (portOpen(PORT)) {
+                    killEngineProcesses();
+                    waitPortClosed(6000);
+                }
+            } catch (Throwable t) {}
+
             setStatus("正在启动引擎…");
             File logFile = logFile(MainActivity.this);
             try { logFile.delete(); } catch (Throwable t) {}
@@ -3140,7 +3179,7 @@ public class MainActivity extends Activity {
             List<String> cmd = new ArrayList<String>();
             cmd.add(nodeExe);
             cmd.add("--expose-internals");
-            cmd.add("--max-old-space-size=768");
+            cmd.add("--max-old-space-size=2048");
             cmd.add("--network-family-autoselection-attempt-timeout=1500");
             cmd.add(new File(engineDir, "node_modules/@deepseek-ai/dsh/lib/bin.js").getAbsolutePath());
             cmd.add("--profile"); cmd.add("web"); cmd.add("--no-open"); cmd.add("--port"); cmd.add(String.valueOf(PORT));
@@ -3174,7 +3213,7 @@ public class MainActivity extends Activity {
             env.put("NODE_COMPILE_CACHE", compileCache.getAbsolutePath());
             env.put("NARB_DISABLE_NATIVE_CACHE", "1");
             env.put("LANG", "C.UTF-8");
-            String nodeOptions = "--max-old-space-size=768 --network-family-autoselection-attempt-timeout=1500";
+            String nodeOptions = "--max-old-space-size=2048 --network-family-autoselection-attempt-timeout=1500";
             File cacheFlusher = StartupTune.ensureCompileCacheFlusher(filesDir);
             if (cacheFlusher != null) nodeOptions += " --require " + cacheFlusher.getAbsolutePath();
             env.put("NODE_OPTIONS", nodeOptions);
@@ -3202,9 +3241,17 @@ public class MainActivity extends Activity {
                     final String u = url;
                     pendingHomeCheck = true;
                     loadEngineUrl(u);
+                    if (ownedEngineStart) {
+                        EngineService.starting.set(false);
+                        ownedEngineStart = false;
+                    }
                 }
             }
             int code = p.waitFor();
+            if (ownedEngineStart) {
+                EngineService.starting.set(false);
+                ownedEngineStart = false;
+            }
             engineAlive = false;
             appendLine(logFile, "=== engine exited code=" + code + " ===");
             if (!engineStopping && code != 0 && autoRestarts < 6) {
@@ -3218,6 +3265,10 @@ public class MainActivity extends Activity {
                 setStatus("引擎已退出 (code=" + code + ")\n" + tail(logFile, 18));
             }
         } catch (Throwable e) {
+            if (ownedEngineStart) {
+                EngineService.starting.set(false);
+                ownedEngineStart = false;
+            }
             Log.e(TAG, "engine failed", e);
             setStatus("启动失败：" + e + "\n" + tail(logFile(MainActivity.this), 18));
         }
