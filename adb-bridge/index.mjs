@@ -2,6 +2,7 @@
 import readline from 'node:readline';
 import fs from 'node:fs';
 import { connectAny } from '/data/user/0/dev.dsh.mobile/files/home/adb-lib/adb-cli.mjs';
+import { resolveTablet, formatTabletResult, tabletShellCmd, tabletAdbCmd, tabletDiscovery } from './tablet.mjs';
 
 const SERVER = { name: 'adb-bridge', version: '1.0.0' };
 
@@ -37,6 +38,16 @@ const TOOLS = [
   { name: 'open_app', description: 'Launch an app by package name (monkey launcher intent), or start a specific component.',
     inputSchema: { type: 'object', properties: { package: { type: 'string' }, component: { type: 'string' } }, required: ['package'] } },
   { name: 'current_window', description: 'Show the current foreground app / focused window (mCurrentFocus / mFocusedApp) from dumpsys window.', inputSchema: { type: 'object', properties: {} } },
+  { name: 'tablet_status', description: 'Connect to the Xiaomi Pad 6 (model 23043RP34C) using the saved address, then mDNS discovery, then a port scan of the previous IP if needed. Use this instead of hardcoding a tablet IP:port; the working address is cached for all conversations.',
+    inputSchema: { type: 'object', properties: {} } },
+  { name: 'tablet_connect', description: 'Reconnect the Xiaomi Pad 6. Optional address is the IP:PORT shown on the tablet\'s Wireless debugging page; scan (default true) enables the port-scan fallback. The working address is cached for all conversations.',
+    inputSchema: { type: 'object', properties: { address: { type: 'string' }, scan: { type: 'boolean' } } } },
+  { name: 'tablet_shell', description: 'Run a shell command on the Xiaomi Pad 6 after auto-connecting (e.g. getprop ro.product.model).',
+    inputSchema: { type: 'object', properties: { command: { type: 'string' }, timeoutMs: { type: 'number' }, scan: { type: 'boolean' } }, required: ['command'] } },
+  { name: 'tablet_adb', description: 'Run an adb command against the Xiaomi Pad 6 (push/pull/install/forward/...). args is an argument array; the tablet\'s -s serial is prepended automatically.',
+    inputSchema: { type: 'object', properties: { args: { type: 'array', items: { type: 'string' } }, timeoutMs: { type: 'number' }, scan: { type: 'boolean' } }, required: ['args'] } },
+  { name: 'tablet_discover', description: 'Show the cached tablet address, mDNS-discovered ADB services, and the standard adb devices list. For debugging tablet connectivity.',
+    inputSchema: { type: 'object', properties: {} } },
   { name: 'termux_run', description: 'Run a command inside Termux via adb shell (run-as com.termux bash -lc); works without Shizuku while the ADB bridge is connected.', inputSchema: { type: 'object', properties: { command: { type: 'string' }, cwd: { type: 'string' } }, required: ['command'] } },
   { name: 'vscreen_start', description: 'Start (or reuse) a background virtual display for the current DSH conversation. By default reuses the active screen; pass new:true (optional label) to open an ADDITIONAL screen for the same conversation. Apps launched there do not disturb the main screen. Optional args: width (720), height (1600), dpi (320).', inputSchema: { type: 'object', properties: { width: { type: 'number' }, height: { type: 'number' }, dpi: { type: 'number' }, new: { type: 'boolean' }, label: { type: 'string' } } } },
   { name: 'vscreen_status', description: 'Show the active conversation, all background screens (ids/labels/display ids/liveness), and the global runner list. Each conversation can have multiple screens.', inputSchema: { type: 'object', properties: {} } },
@@ -213,6 +224,34 @@ async function handleCall(name, args) {
     case 'current_window': {
       const r = await run('dumpsys window 2>/dev/null | grep -E "mCurrentFocus|mFocusedApp" | head -4');
       return r;
+    }
+    case 'tablet_status': {
+      const r = await resolveTablet();
+      return { text: formatTabletResult(r), port: null };
+    }
+    case 'tablet_connect': {
+      const r = await resolveTablet({ address: args.address ? String(args.address) : undefined, scan: args.scan !== false });
+      return { text: formatTabletResult(r), port: null };
+    }
+    case 'tablet_shell': {
+      if (!args.command) return { text: 'ERROR: command required', port: null };
+      const r = await tabletShellCmd(String(args.command), { timeoutMs: args.timeoutMs, scan: args.scan !== false });
+      if (!r.ok) return { text: 'ERROR: ' + r.error, port: null };
+      return { text: `tablet: ${r.address}\n` + String(r.output ?? ''), port: null };
+    }
+    case 'tablet_adb': {
+      if (!Array.isArray(args.args) || !args.args.length) return { text: 'ERROR: args array required', port: null };
+      const r = await tabletAdbCmd(args.args.map(String), { timeoutMs: args.timeoutMs, scan: args.scan !== false });
+      if (!r.ok) return { text: 'ERROR: ' + r.error, port: null };
+      return { text: `tablet: ${r.address}\n` + String(r.output ?? ''), port: null };
+    }
+    case 'tablet_discover': {
+      const d = await tabletDiscovery();
+      const lines = [];
+      lines.push('saved: ' + (d.state ? `${d.state.address} (${d.state.model || '?'}, ${d.state.source || '?'})` : '(none)'));
+      lines.push('mdns: ' + (d.services.length ? d.services.map(s => `${s.ip}:${s.port}`).join(' ') : '(none)'));
+      lines.push('adb devices:\n' + String(d.devices || '').trim());
+      return { text: lines.join('\n'), port: null };
     }
     case 'termux_run': {
       const cwd = String(args.cwd || '/data/data/com.termux/files/home');
