@@ -28,7 +28,7 @@ const TOOLS = [
     inputSchema: { type: 'object', properties: { service: { type: 'string' } }, required: ['service'] } },
   { name: 'adb_input', description: 'Send input events: tap/swipe/keyevent/text.',
     inputSchema: { type: 'object', properties: { kind: { type: 'string', enum: ['tap', 'swipe', 'keyevent', 'text'] }, args: { type: 'array', items: { type: 'string' } } }, required: ['kind', 'args'] } },
-  { name: 'screenshot', description: 'Take a screenshot with the ADB shell and save it to shared storage (Pictures/DSH Mobile/screenshot-<time>.png). Returns the file path.',
+  { name: 'screenshot', description: 'Take a temporary screenshot with the ADB shell into the app-private temp dir (not the gallery). Returns the path; delete it after reading. Previous temp shots are cleared automatically.',
     inputSchema: { type: 'object', properties: {} } },
   { name: 'screen_ui', description: 'Dump the current screen UI hierarchy via uiautomator and return a compact list of visible controls (class / text / content-desc / clickable / bounds).',
     inputSchema: { type: 'object', properties: { max: { type: 'number' } } } },
@@ -42,7 +42,7 @@ const TOOLS = [
   { name: 'vscreen_status', description: 'Show the active conversation, all background screens (ids/labels/display ids/liveness), and the global runner list. Each conversation can have multiple screens.', inputSchema: { type: 'object', properties: {} } },
   { name: 'vscreen_select', description: 'Select a conversation\'s active background screen by id or label. Subsequent vscreen_* calls without "screen" target it, and the chat preview/mirror follow it.', inputSchema: { type: 'object', properties: { screen: SCREEN_ARG }, required: ['screen'] } },
   { name: 'vscreen_launch', description: 'Launch an app on the current conversation\'s background screen (or target screen): package (launcher activity resolved automatically), component, or action.', inputSchema: { type: 'object', properties: { package: { type: 'string' }, component: { type: 'string' }, action: { type: 'string' }, screen: SCREEN_ARG } } },
-  { name: 'vscreen_shot', description: 'Save a screenshot of a background screen to /sdcard/Pictures/DSH Mobile/vscreen-<ts>.png and return the path.', inputSchema: { type: 'object', properties: { screen: SCREEN_ARG } } },
+  { name: 'vscreen_shot', description: 'Save a temporary screenshot of a background screen into the app-private temp dir (not the gallery). Returns the path; delete it after reading. Previous temp shots are cleared automatically.', inputSchema: { type: 'object', properties: { screen: SCREEN_ARG } } },
   { name: 'vscreen_tap', description: 'Tap (x,y) on a background screen (input -d <display> tap).', inputSchema: { type: 'object', properties: { x: { type: 'number' }, y: { type: 'number' }, screen: SCREEN_ARG }, required: ['x', 'y'] } },
   { name: 'vscreen_swipe', description: 'Swipe on a background screen (input -d <display> swipe).', inputSchema: { type: 'object', properties: { x1: { type: 'number' }, y1: { type: 'number' }, x2: { type: 'number' }, y2: { type: 'number' }, ms: { type: 'number' }, screen: SCREEN_ARG }, required: ['x1', 'y1', 'x2', 'y2'] } },
   { name: 'vscreen_text', description: 'Paste text into a background screen: sets the app clipboard then sends KEYCODE_PASTE (no IME switch).', inputSchema: { type: 'object', properties: { text: { type: 'string' }, screen: SCREEN_ARG }, required: ['text'] } },
@@ -59,6 +59,14 @@ const APP_FILES = '/data/user/0/dev.dsh.mobile/files';
 const ACTIVE_SESSION_FILE = APP_FILES + '/active-session.txt';
 const REGISTRY_FILE = APP_FILES + '/vscreen-sessions.json';
 const PREVIEW_ROOT = '/sdcard/Android/data/dev.dsh.mobile/files/vscreen';
+// Screenshots are transient: keep them out of shared Pictures/gallery and wipe old ones.
+const SHOT_DIR = '/sdcard/Android/data/dev.dsh.mobile/files/tmp/shots';
+function shotCleanCmd() {
+  return `mkdir -p ${q(SHOT_DIR)} && chmod 777 ${q(SHOT_DIR)} && rm -f ${q(SHOT_DIR)}/*.png`;
+}
+function scheduleShotCleanup(file, ms = 10 * 60 * 1000) {
+  setTimeout(() => { try { fs.unlinkSync(file); } catch {} }, ms).unref();
+}
 const DEVICE_BRIDGE = 'http://127.0.0.1:38472';
 
 function readActiveSession() {
@@ -212,9 +220,10 @@ async function handleCall(name, args) {
       return run('run-as com.termux /data/data/com.termux/files/usr/bin/bash -lc ' + q(inner), 60000);
     }
     case 'screenshot': {
-      const p = `/sdcard/Pictures/DSH Mobile/screenshot-${Date.now()}.png`;
-      const r = await run(`mkdir -p '/sdcard/Pictures/DSH Mobile' && screencap -p ${q(p)} && ls -la ${q(p)}`);
-      return { text: r.text + '\n' + p, port: r.port };
+      const p = `${SHOT_DIR}/screen-${Date.now()}.png`;
+      const r = await run(`${shotCleanCmd()} && screencap -p ${q(p)} && chmod 644 ${q(p)} && ls -la ${q(p)}`);
+      scheduleShotCleanup(p);
+      return { text: r.text + '\n' + p + '\n（临时截图，读取后请立即删除；不会保存到相册）', port: r.port };
     }
     case 'screen_ui': {
       const max = Math.max(1, Math.min(Number(args.max) || 80, 300));
@@ -361,9 +370,11 @@ async function handleCall(name, args) {
     case 'vscreen_shot': {
       const s = await activeEntry(args);
       if (s.error) return { text: s.error, port: null };
-      const out = '/sdcard/Pictures/DSH Mobile/vscreen-' + Date.now() + '.png'
-      const r = await run(`echo ${q('shot ' + out)} > ${q(s.entry.dir + '/cmd.txt')}; sleep 2; cat ${q(s.entry.dir + '/result.txt')} 2>/dev/null; ls -la ${q(out)} 2>/dev/null`, 15000)
-      return { text: 'screenshot: ' + out + '\n' + (r.text || ''), port: r.port }
+      const out = SHOT_DIR + '/vscreen-' + Date.now() + '.png'
+      await run(shotCleanCmd(), 10000)
+      const r = await run(`echo ${q('shot ' + out)} > ${q(s.entry.dir + '/cmd.txt')}; sleep 2; cat ${q(s.entry.dir + '/result.txt')} 2>/dev/null; chmod 644 ${q(out)} 2>/dev/null; ls -la ${q(out)} 2>/dev/null`, 15000)
+      scheduleShotCleanup(out)
+      return { text: 'screenshot: ' + out + '\n' + (r.text || '') + '\n（临时截图，读取后请立即删除；不会保存到相册）', port: r.port }
     }
     case 'vscreen_tap': {
       const s = await activeEntry(args);
@@ -408,6 +419,7 @@ async function handleCall(name, args) {
         try {
           r = await run(`echo stop > ${q(entry.dir + '/cmd.txt')}; sleep 0.9; cat ${q(entry.dir + '/result.txt')} 2>/dev/null; echo`, 10000);
         } catch {}
+        try { await run(`rm -f ${q(entry.live)} ${q(entry.meta)}`, 5000); } catch {}
         stopped.push(screenSummary(entry));
       }
       state.screens = state.screens.filter(e => !targets.includes(e));
