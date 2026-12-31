@@ -110,6 +110,8 @@ public class MainActivity extends Activity {
     String loginPageUrl;
     String loginQrUrl;
     volatile boolean engineStopping = false;
+    /** Bumped on every deliberate engine restart; older engine reader threads must not auto-restart. */
+    volatile int engineGeneration = 0;
     volatile boolean balanceFetching = false;
     volatile boolean pendingHomeCheck = false;
     volatile boolean uiReady = false;
@@ -2384,6 +2386,7 @@ public class MainActivity extends Activity {
 
     void repairEngineFromApk() {
         setStatus("正在重新解压官方引擎（约 30-60 秒）…");
+        final int gen = nextEngineGeneration();
         Thread t = new Thread(new Runnable() {
             @Override public void run() {
                 EngineService.restarting = true;
@@ -2391,6 +2394,7 @@ public class MainActivity extends Activity {
                     engineStopping = true;
                     killEngineProcesses();
                     waitPortClosed(6000);
+                    if (gen != engineGeneration) return;
                     File engineDir = new File(filesDir, "engine");
                     deleteTree(engineDir);
                     unzip(getAssets().open("engine.zip"), engineDir);
@@ -2399,14 +2403,16 @@ public class MainActivity extends Activity {
                     engineStopping = false;
                     autoRestarts = 0;
                     clearRestartFlagWhenReady();
-                    runEngine();
+                    runEngine(gen);
                     runOnUiThread(new Runnable() { @Override public void run() {
                         Toast.makeText(MainActivity.this, "引擎已重新解压并重启", Toast.LENGTH_SHORT).show();
                     } });
                 } catch (Throwable ex) {
-                    engineStopping = false;
-                    EngineService.restarting = false;
-                    setStatus("引擎修复失败：" + ex);
+                    if (gen == engineGeneration) {
+                        engineStopping = false;
+                        EngineService.restarting = false;
+                        setStatus("引擎修复失败：" + ex);
+                    }
                 }
             }
         }, "dsh-repair");
@@ -3016,8 +3022,13 @@ public class MainActivity extends Activity {
         return new File(d, "engine.log");
     }
 
+    synchronized int nextEngineGeneration() {
+        return ++engineGeneration;
+    }
+
     /** Restart the engine process (called from the device bridge when the agent reloads config/plugins). */
     void restartEngine() {
+        final int gen = nextEngineGeneration();
         setStatus("正在重启引擎…");
         engineStopping = true;
         Thread t = new Thread(new Runnable() { @Override public void run() {
@@ -3025,16 +3036,19 @@ public class MainActivity extends Activity {
             try {
                 killEngineProcesses();
                 waitPortClosed(6000);
+                if (gen != engineGeneration) return;
                 try { engine = null; } catch (Throwable x) {}
                 try { logFile(MainActivity.this).delete(); } catch (Throwable x) {}
                 autoRestarts = 0;
                 engineStopping = false;
                 clearRestartFlagWhenReady();
-                runEngine();
+                runEngine(gen);
             } catch (Throwable x) {
-                engineStopping = false;
-                EngineService.restarting = false;
-                setStatus("重启引擎失败：" + x);
+                if (gen == engineGeneration) {
+                    engineStopping = false;
+                    EngineService.restarting = false;
+                    setStatus("重启引擎失败：" + x);
+                }
             }
         } }, "dsh-restart");
         t.setDaemon(true);
@@ -3103,6 +3117,11 @@ public class MainActivity extends Activity {
     }
 
     void runEngine() {
+        runEngine(engineGeneration);
+    }
+
+    void runEngine(int gen) {
+        if (gen != engineGeneration) return;
         boolean ownedEngineStart = false;
         try {
             StartupTune.optimizeProfile(filesDir);
@@ -3315,12 +3334,12 @@ public class MainActivity extends Activity {
             }
             engineAlive = false;
             appendLine(logFile, "=== engine exited code=" + code + " ===");
-            if (!engineStopping && code != 0 && autoRestarts < 6) {
+            if (!engineStopping && gen == engineGeneration && code != 0 && autoRestarts < 6) {
                 autoRestarts++;
                 final int fc = code;
                 setStatus("引擎异常退出 (code=" + fc + ")，2 秒后自动重启（" + autoRestarts + "/6）…");
                 try { Thread.sleep(2000); } catch (InterruptedException ie) {}
-                if (!engineStopping) { runEngine(); return; }
+                if (!engineStopping && gen == engineGeneration) { runEngine(gen); return; }
             }
             if (url == null || !portOpen(PORT)) {
                 setStatus("引擎已退出 (code=" + code + ")\n" + tail(logFile, 18));

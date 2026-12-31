@@ -299,7 +299,6 @@ class SettingPageActivity : Activity() {
             modeEditId = id
             buildModeEditor(id)
         }
-        text("旧 DSH-Android 的「考公答题 / 命理分析 / HiFi 选耳机」已自动迁入（首次打开本页时写入 files/session-modes.json）。选择模式会把它的提示词以块形式追加进系统提示词 personaPrefix 并重启引擎，可在「系统提示词」页查看。")
     }
 
     private fun buildModeEditor(id: String) {
