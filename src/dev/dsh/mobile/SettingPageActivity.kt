@@ -240,18 +240,20 @@ class SettingPageActivity : Activity() {
     }
     /** Writes the mode prompt into the system prompt (personaPrefix) and restarts the engine.
      *  Returns false (no restart) when the mode is already active, to avoid needless restarts. */
-    private fun applyMode(id: String, name: String, prompt: String): Boolean {
-        val same = id == modeCurrentId() && (prompt.trim().isEmpty() || readSystemPromptText().contains("【会话模式：$name】"))
-        if (same) { setModeCurrentId(id); return false }
+    private fun applyMode(id: String, name: String, prompt: String) {
+        setModeCurrentId(id)
+        val mm = MainActivity.current
+        if (mm != null) {
+            mm.applyModeLive(id, name, prompt)
+            return
+        }
+        // No Activity: persist the mode block for the next engine start.
         var t = readSystemPromptText()
         t = removeModeBlock(t)
         if (prompt.trim().isNotEmpty()) {
             t = t + "\n\n<!--DSH_MODE-->\n【会话模式：$name】\n${prompt.trim()}\n<!--/DSH_MODE-->"
         }
         writeSystemPromptText(t)
-        setModeCurrentId(id)
-        MainActivity.current?.restartEngine()
-        return true
     }
 
     private fun buildModeList() {
@@ -269,12 +271,15 @@ class SettingPageActivity : Activity() {
                 if (cur == o.optString("id")) { curName = o.optString("name"); curPrompt = o.optString("prompt") }
             } catch (t: Throwable) {}
         }
-        text("当前：$curName" + if (curPrompt.isEmpty()) "（未附加模式提示词）" else "（模式提示词已写入系统提示词，引擎重启后生效）")
+        text("当前：$curName" + if (curPrompt.isEmpty()) "（未附加模式提示词）" else "（模式提示词已生效）")
         section("内置模式（点击选择）")
         for (bid in BUILTIN_IDS) {
             row(builtinName(bid) + if (cur == bid) "  ▶ 当前" else "", builtinSummary(bid)) {
-                val restarted = applyMode(bid, builtinName(bid), builtinPrompt(bid))
-                Toast.makeText(this, if (restarted) "已选择「${builtinName(bid)}」并重启引擎…" else "已是当前模式：${builtinName(bid)}", Toast.LENGTH_LONG).show()
+                if (cur == bid) {
+                    Toast.makeText(this, "已是当前模式：${builtinName(bid)}", Toast.LENGTH_SHORT).show()
+                } else {
+                    applyMode(bid, builtinName(bid), builtinPrompt(bid))
+                }
                 buildModeList()
             }
         }
@@ -342,12 +347,12 @@ class SettingPageActivity : Activity() {
                 try { val o = a3.getJSONObject(i); if (id == o.optString("id")) { o.put("name", nm); o.put("prompt", pm); break } } catch (t: Throwable) {}
             }
             saveModes(a3)
-            val restarted = if (curMode) applyMode(id, nm, pm) else false
-            Toast.makeText(this, "已保存" + if (restarted) "（当前模式已同步并重启引擎…）" else if (curMode) "（已是当前模式）" else "", Toast.LENGTH_LONG).show()
+            if (curMode) applyMode(id, nm, pm)
+            Toast.makeText(this, "已保存" + if (curMode) "（当前模式正在切换）" else "", Toast.LENGTH_LONG).show()
             modeEditId = null
             buildModeList()
         }
-        button("设为当前模式并重启引擎") {
+        button("设为当前模式（即时生效）") {
             val nm = nameEt.text.toString().trim()
             val pm = promptEt.text.toString().trim()
             val a3 = loadModes()
@@ -355,8 +360,7 @@ class SettingPageActivity : Activity() {
                 try { val o = a3.getJSONObject(i); if (id == o.optString("id")) { o.put("name", nm); o.put("prompt", pm); break } } catch (t: Throwable) {}
             }
             saveModes(a3)
-            val restarted = applyMode(id, nm, pm)
-            Toast.makeText(this, "已设为当前模式：$nm" + if (restarted) "（已重启引擎…）" else "（无需重启）", Toast.LENGTH_LONG).show()
+            applyMode(id, nm, pm)
             modeEditId = null
             buildModeList()
         }
@@ -388,7 +392,7 @@ class SettingPageActivity : Activity() {
                 }.show()
         }
         button("返回列表") { modeEditId = null; buildModeList() }
-        text("提示：选择模式后引擎会重启，对话的系统提示词里会带上该模式的提示词块（<!--DSH_MODE--> ... <!--/DSH_MODE-->）。")
+        text("提示：切换模式即时生效，无需重启引擎。")
     }
 
     private fun modePage() { buildModeList() }
@@ -658,18 +662,54 @@ class SettingPageActivity : Activity() {
     fun readSystemPromptText(): String {
         try {
             val p = promptFile()
-            val s = String(Files.readAllBytes(p.toPath()), StandardCharsets.UTF_8)
-            val i = s.indexOf("personaPrefix:")
-            if (i < 0) return ""
-            val lineEnd = s.indexOf('\n', i)
-            val j = s.indexOf('|', i)
-            val start = if (j >= 0 && j < lineEnd + 2) s.indexOf('\n', j) + 1 else lineEnd + 1
-            val lines = s.substring(start).split("\n")
+            val lines = String(Files.readAllBytes(p.toPath()), StandardCharsets.UTF_8).split("\n")
+            var idx = -1
+            for (i in lines.indices) if (lines[i].trim().startsWith("personaPrefix:")) { idx = i; break }
+            if (idx < 0) return ""
+            val folded = lines[idx].trim().contains(">")
+            var base = 0
+            while (base < lines[idx].length && lines[idx][base] == ' ') base++
+            var end = idx + 1
+            while (end < lines.size) {
+                val ln = lines[end]
+                if (ln.trim().isEmpty()) { end++; continue }
+                var ind = 0
+                while (ind < ln.length && ln[ind] == ' ') ind++
+                if (ind <= base) break
+                end++
+            }
+            var indent = -1
+            for (i in idx + 1 until end) {
+                val ln = lines[i]
+                if (ln.trim().isEmpty()) continue
+                var ind = 0
+                while (ind < ln.length && ln[ind] == ' ') ind++
+                indent = ind
+                break
+            }
+            if (indent < 0) return ""
             val sb = StringBuilder()
-            for (ln in lines) {
-                if (ln.trim().isEmpty()) { sb.append("\n"); continue }
-                if (!ln.startsWith("      ")) break
-                sb.append(ln.substring(6)).append("\n")
+            if (folded) {
+                var any = false
+                var pendingBlank = 0
+                for (i in idx + 1 until end) {
+                    val ln = lines[i]
+                    val content = if (ln.trim().isEmpty()) "" else if (ln.length >= indent) ln.substring(indent) else ln.trim()
+                    if (content.isEmpty()) { pendingBlank++; continue }
+                    if (any) {
+                        if (pendingBlank > 0) repeat(pendingBlank) { sb.append('\n') } else sb.append(' ')
+                    }
+                    sb.append(content)
+                    any = true
+                    pendingBlank = 0
+                }
+            } else {
+                for (i in idx + 1 until end) {
+                    val ln = lines[i]
+                    val content = if (ln.trim().isEmpty()) "" else if (ln.length >= indent) ln.substring(indent) else ln.trim()
+                    if (sb.isNotEmpty()) sb.append("\n")
+                    sb.append(content)
+                }
             }
             return sb.toString().trim()
         } catch (t: Throwable) { return "" }

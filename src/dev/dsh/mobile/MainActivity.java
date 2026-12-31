@@ -46,6 +46,7 @@ import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.io.OutputStream;
 import java.net.InetSocketAddress;
+import java.net.HttpURLConnection;
 import java.net.Socket;
 import java.net.URL;
 import java.net.URLEncoder;
@@ -55,6 +56,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
+import java.util.UUID;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.regex.Matcher;
@@ -2482,8 +2484,7 @@ public class MainActivity extends Activity {
                 @Override public void onItemClick(AdapterView<?> parent, View view, int pos, long id) {
                     try {
                         if (pos < ids.size()) {
-                            applyModeAndRestart(ids.get(pos), names.get(pos), prompts.get(pos));
-                            Toast.makeText(MainActivity.this, "已选择模式：" + names.get(pos) + "（正在重启引擎…）", Toast.LENGTH_LONG).show();
+                            applyModeLive(ids.get(pos), names.get(pos), prompts.get(pos));
                         } else if (pos == ids.size()) {
                             startActivity(new Intent(MainActivity.this, SettingPageActivity.class).putExtra("page", "mode"));
                         } else {
@@ -2518,20 +2519,60 @@ public class MainActivity extends Activity {
         try {
             File p = new File(new File(new File(filesDir, "dsh-home"), "profiles/web"), "cordis.patch.yml");
             String s = new String(Files.readAllBytes(p.toPath()), StandardCharsets.UTF_8);
-            int i = s.indexOf("personaPrefix:");
-            if (i < 0) return "";
-            int lineEnd = s.indexOf('\n', i);
-            int j = s.indexOf('|', i);
-            int start = (j >= 0 && j < lineEnd + 2) ? s.indexOf('\n', j) + 1 : lineEnd + 1;
-            String[] lines = s.substring(start).split("\n");
-            StringBuilder sb = new StringBuilder();
-            for (int k = 0; k < lines.length; k++) {
-                String ln = lines[k];
-                if (ln.trim().isEmpty()) { sb.append("\n"); continue; }
-                if (!ln.startsWith("      ")) break;
-                sb.append(ln.substring(6)).append("\n");
+            String[] lines = s.split("\n", -1);
+            int idx = -1;
+            for (int i = 0; i < lines.length; i++) {
+                if (lines[i].trim().startsWith("personaPrefix:")) { idx = i; break; }
             }
-            return sb.toString().trim();
+            if (idx < 0) return "";
+            boolean folded = lines[idx].trim().indexOf('>') >= 0;
+            int base = 0;
+            while (base < lines[idx].length() && lines[idx].charAt(base) == ' ') base++;
+            int end = idx + 1;
+            while (end < lines.length) {
+                String ln = lines[end];
+                if (ln.trim().isEmpty()) { end++; continue; }
+                int ind = 0;
+                while (ind < ln.length() && ln.charAt(ind) == ' ') ind++;
+                if (ind <= base) break;
+                end++;
+            }
+            int indent = -1;
+            for (int i = idx + 1; i < end; i++) {
+                String ln = lines[i];
+                if (ln.trim().isEmpty()) continue;
+                int ind = 0;
+                while (ind < ln.length() && ln.charAt(ind) == ' ') ind++;
+                indent = ind;
+                break;
+            }
+            if (indent < 0) return "";
+            StringBuilder raw = new StringBuilder();
+            if (folded) {
+                boolean any = false;
+                int pendingBlank = 0;
+                for (int i = idx + 1; i < end; i++) {
+                    String ln = lines[i];
+                    String content = ln.trim().isEmpty() ? "" : (ln.length() >= indent ? ln.substring(indent) : ln.trim());
+                    if (content.isEmpty()) { pendingBlank++; continue; }
+                    if (any) {
+                        if (pendingBlank > 0) {
+                            for (int b = 0; b < pendingBlank; b++) raw.append('\n');
+                        } else raw.append(' ');
+                    }
+                    raw.append(content);
+                    any = true;
+                    pendingBlank = 0;
+                }
+            } else {
+                for (int i = idx + 1; i < end; i++) {
+                    String ln = lines[i];
+                    String content = ln.trim().isEmpty() ? "" : (ln.length() >= indent ? ln.substring(indent) : ln.trim());
+                    if (raw.length() > 0) raw.append("\n");
+                    raw.append(content);
+                }
+            }
+            return raw.toString().trim();
         } catch (Throwable t) { return ""; }
     }
     String writePrefixText(String text) {
@@ -2564,7 +2605,140 @@ public class MainActivity extends Activity {
             return null;
         } catch (Throwable t) { return String.valueOf(t); }
     }
-    void applyModeAndRestart(String id, String name, String prompt) {
+    /** Call one engine gateway RPC (same envelope as the official web client). Runs on a worker thread. */
+    JSONObject engineRpc(String method, JSONObject args) throws Exception {
+        String url = readText(new File(filesDir, "engine-url.txt"));
+        if (url == null) url = "";
+        url = url.trim();
+        if (!url.startsWith("http://") && !url.startsWith("https://")) throw new Exception("引擎未就绪");
+        URL u = new URL(url);
+        String origin = u.getProtocol() + "://" + u.getHost() + ":" + u.getPort();
+        HttpURLConnection c = (HttpURLConnection) u.openConnection();
+        c.setInstanceFollowRedirects(false);
+        c.setConnectTimeout(4000);
+        c.setReadTimeout(15000);
+        c.setRequestProperty("User-Agent", "DSH Mobile");
+        c.getResponseCode();
+        String cookie = null;
+        Map<String, List<String>> headers = c.getHeaderFields();
+        if (headers != null) {
+            for (Map.Entry<String, List<String>> e : headers.entrySet()) {
+                if (e.getKey() == null || !e.getKey().equalsIgnoreCase("Set-Cookie") || e.getValue() == null) continue;
+                for (String v : e.getValue()) {
+                    if (v == null) continue;
+                    int semi = v.indexOf(';');
+                    String pair = semi > 0 ? v.substring(0, semi) : v;
+                    if (pair.isEmpty()) continue;
+                    cookie = cookie == null ? pair : cookie + "; " + pair;
+                }
+            }
+        }
+        c.disconnect();
+        HttpURLConnection p = (HttpURLConnection) new URL(origin + "/api/" + method).openConnection();
+        p.setConnectTimeout(5000);
+        p.setReadTimeout(20000);
+        p.setRequestMethod("POST");
+        p.setDoOutput(true);
+        p.setRequestProperty("Content-Type", "application/json");
+        p.setRequestProperty("User-Agent", "DSH Mobile");
+        if (cookie != null) p.setRequestProperty("Cookie", cookie);
+        JSONObject env = new JSONObject();
+        env.put("type", "client-request");
+        env.put("rpcId", UUID.randomUUID().toString());
+        env.put("method", method);
+        env.put("payload", new JSONObject().put("args", args == null ? new JSONObject() : args));
+        byte[] body = env.toString().getBytes(StandardCharsets.UTF_8);
+        p.setFixedLengthStreamingMode(body.length);
+        OutputStream os = p.getOutputStream();
+        os.write(body);
+        os.close();
+        int code = p.getResponseCode();
+        InputStream in = code >= 400 ? p.getErrorStream() : p.getInputStream();
+        StringBuilder sb = new StringBuilder();
+        if (in != null) {
+            try (BufferedReader br = new BufferedReader(new InputStreamReader(in, StandardCharsets.UTF_8))) {
+                String line;
+                while ((line = br.readLine()) != null) sb.append(line);
+            }
+        }
+        p.disconnect();
+        if (code >= 400) throw new Exception("HTTP " + code);
+        JSONObject resp = new JSONObject(sb.toString());
+        JSONObject result = resp.optJSONObject("result");
+        if (result == null || !result.optBoolean("ok", false)) {
+            String msg = "引擎拒绝";
+            if (result != null) {
+                JSONObject e = result.optJSONObject("error");
+                if (e != null) msg = e.optString("message", msg);
+            }
+            throw new Exception(msg);
+        }
+        Object value = result.opt("value");
+        return value instanceof JSONObject ? (JSONObject) value : new JSONObject();
+    }
+
+    JSONObject systemPromptNamespace() throws Exception {
+        JSONObject v = engineRpc("settings/describe", new JSONObject());
+        JSONArray arr = v.optJSONArray("namespaces");
+        if (arr != null) {
+            for (int i = 0; i < arr.length(); i++) {
+                JSONObject n = arr.optJSONObject(i);
+                if (n != null && "system-prompt".equals(n.optString("ns"))) return n;
+            }
+        }
+        throw new Exception("未找到 system-prompt 配置");
+    }
+
+    /** Apply the mode prompt to the running engine through settings/mutate; only restart if that really fails. */
+    void applyModeLive(final String id, final String name, final String prompt) {
+        final String modeId = (id == null || id.isEmpty()) ? "default" : id;
+        try { getSharedPreferences("dsh_mobile", MODE_PRIVATE).edit().putString("mode_current", modeId).commit(); } catch (Throwable t) {}
+        Thread t = new Thread(new Runnable() { @Override public void run() {
+            boolean live = false;
+            for (int attempt = 0; attempt < 2 && !live; attempt++) {
+                try {
+                    JSONObject ns = systemPromptNamespace();
+                    JSONObject val = ns.optJSONObject("value");
+                    String cur = val == null ? "" : val.optString("personaPrefix", "");
+                    String target = removeModeBlock(cur);
+                    if (prompt != null && prompt.trim().length() > 0) {
+                        target = target + "\n\n<!--DSH_MODE-->\n【会话模式：" + name + "】\n" + prompt.trim() + "\n<!--/DSH_MODE-->";
+                    }
+                    if (!target.equals(cur)) {
+                        JSONArray ops = new JSONArray();
+                        JSONObject op = new JSONObject();
+                        op.put("op", "set");
+                        op.put("path", new JSONArray().put("personaPrefix"));
+                        op.put("value", target);
+                        ops.put(op);
+                        JSONObject args = new JSONObject();
+                        args.put("ns", "system-prompt");
+                        args.put("ops", ops);
+                        args.put("expectedRevision", ns.optLong("revision", 0));
+                        engineRpc("settings/mutate", args);
+                    }
+                    live = true;
+                } catch (Throwable x) {
+                    if (attempt == 1) dlog("mode hot apply failed: " + x);
+                }
+            }
+            if (!live) {
+                try { applyModeFallback(modeId, name, prompt); } catch (Throwable y) { dlog("mode fallback failed: " + y); }
+                runOnUiThread(new Runnable() { @Override public void run() {
+                    try { Toast.makeText(MainActivity.this, "模式即时生效失败，正在重启引擎…", Toast.LENGTH_LONG).show(); } catch (Throwable z) {}
+                } });
+            } else {
+                runOnUiThread(new Runnable() { @Override public void run() {
+                    try { Toast.makeText(MainActivity.this, "已切换模式：" + name + "（即时生效）", Toast.LENGTH_SHORT).show(); } catch (Throwable z) {}
+                } });
+            }
+        } }, "dsh-mode-live");
+        t.setDaemon(true);
+        t.start();
+    }
+
+    /** Old path: write the profile and restart the engine. Only used when the live settings RPC is unavailable. */
+    void applyModeFallback(String id, String name, String prompt) {
         String t = readPrefixText();
         t = removeModeBlock(t);
         if (prompt != null && prompt.trim().length() > 0) {
