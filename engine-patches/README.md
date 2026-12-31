@@ -22,6 +22,7 @@ node engine-patches/apply-engine-patches.mjs /data/data/dev.dsh.mobile/files/eng
 | `node_modules/@deepseek-ai/dsh-experimental-client-ui-cot-translation/lib/client.js` | 接收 `prewarm` 标记：仍运行翻译 hooks 与持久化请求，但 `prewarm` 时返回 null，不渲染隐藏的 Markdown，降低折叠预翻译开销。 |
 | `node_modules/@deepseek-ai/dsh-experimental-translator/lib/index.js` | 翻译插件对**实时会话**的缓存查找/写入校验改读内存中的 Session 事件，不再每次翻译都从磁盘整段解码 20MB+ 的 `.jsonl.zstd`（长会话下会阻塞引擎主线程导致发送消息、上传文件变慢）；历史会话仍走原持久化路径。 |
 | `node_modules/@deepseek-ai/dsh-session-auto-resume/lib/client.js` | 自动恢复卡片的历史报告区增加“一键清空历史报告”按钮：一次 acknowledge 全部历史 run 的报告（只删报告，不动会话）；解决多个历史报告时只能逐个关闭、弹窗看起来关不掉的问题。 |
+| `node_modules/@deepseek-ai/dsh/lib/bin.js` | 启动时若调用方没有提供 packageManager，默认用随引擎安装的 `pnpm/bin/pnpm.mjs`（以 `process.execPath` 运行）。修复 App 内插件管理器/插件库（Discover）安装报 `spawn pnpm ENOENT`，原因为 App 的 PATH 中没有 `pnpm`。 |
 
 ## 说明
 
@@ -30,3 +31,4 @@ node engine-patches/apply-engine-patches.mjs /data/data/dev.dsh.mobile/files/eng
 - 2026-12-29 新增“折叠时预翻译思考”客户端补丁（`dsh-client-ui-chat` + `dsh-experimental-client-ui-cot-translation`），已验证在思考未展开时产生 `plugin:translator/request|result` 记录。随后发现折叠历史行全量预翻译 + 每次翻译整段读盘会让 26MB 长会话把引擎主线程占满（发送消息、上传文件卡顿），已把预翻译限制为“正在流式的思考完成后 20 秒内”并为翻译插件增加实时会话内存读取快路径。客户端源码在 `src/`，运行时加载的是这里的 `lib/*.js`；升级到新引擎版本后需要重新核对客户端 bundle 再移植。
 - 官方升级引擎版本后，升级到新版本时已按 0.4.0-rc.2 重新核对/移植（2026-12-30）。
 - 补丁文件是完整的 `lib/*.js`，仓库里保存的是文件而不是 diff，便于直接替换。
+- 2026-12-31 新增 `dsh/lib/bin.js` 补丁：Android 上 PATH 没有 pnpm，插件管理器（含官方插件库 Discover 的安装按钮）默认 `pnpm` 会 ENOENT；现未显式传入 packageManager 时自动改用引擎自带 `node_modules/pnpm/bin/pnpm.mjs`。补丁只有在引擎重启后生效。
