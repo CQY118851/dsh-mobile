@@ -81,12 +81,18 @@ public class MainActivity extends Activity {
     static MainActivity current = null;
     static final String REPLY_CHANNEL_ID = "dsh_reply";
     static final int REPLY_NOTIFICATION_ID = 7302;
+    static final String ACTION_CHANNEL_ID = "dsh_action";
+    static final int ACTION_NOTIFICATION_ID = 7303;
     static final int REQ_RUNTIME_PERMS = 1005;
     static final ExecutorService mirrorExecutor = Executors.newSingleThreadExecutor();
     static final long MIRROR_MAX_BYTES = 200L * 1024 * 1024;
     static final int MIRROR_MAX_FILES = 1500;
     static final String DESKTOP_USER_AGENT = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
     volatile boolean resumed = false;
+    volatile String pendingActionKey = "";
+    volatile String pendingActionTitle = "";
+    volatile String pendingActionText = "";
+    volatile String actionNotifiedKey = "";
     volatile String accountCodeCache = null;
     volatile long accountCodeFetchedAt = 0;
     volatile boolean accountCodeFetching = false;
@@ -388,6 +394,8 @@ public class MainActivity extends Activity {
         resumed = true;
         try { AppUpdater.onResume(this); } catch (Throwable t) {}
         cancelReplyNotification();
+        cancelActionNotification();
+        actionNotifiedKey = "";
         try { if (getDisplay() != null) myDisplayId = getDisplay().getDisplayId(); } catch (Throwable t) {}
         scheduleLanCheck();
         startBgPreviewPolling();
@@ -397,6 +405,7 @@ public class MainActivity extends Activity {
     protected void onPause() {
         super.onPause();
         resumed = false;
+        notifyPendingActionIfNeeded();
         stopBgPreviewPolling();
     }
 
@@ -458,6 +467,7 @@ public class MainActivity extends Activity {
                 injectBalanceBadge(view);
                 injectSessionReporter(view);
                 injectReplyNotifier(view);
+                injectActionNotifier(view);
                 injectQuoteSpacing(view);
                 injectMobileUi(view);
                 String h = url == null ? "" : url;
@@ -1551,6 +1561,12 @@ public class MainActivity extends Activity {
                 ch.setDescription("应用不在前台时收到助手回复的提醒");
                 nm.createNotificationChannel(ch);
             }
+            if (nm.getNotificationChannel(ACTION_CHANNEL_ID) == null) {
+                android.app.NotificationChannel ch = new android.app.NotificationChannel(
+                        ACTION_CHANNEL_ID, "需要操作提醒", android.app.NotificationManager.IMPORTANCE_HIGH);
+                ch.setDescription("助手等待你回答或处理问题时的高优先级提醒");
+                nm.createNotificationChannel(ch);
+            }
         } catch (Throwable t) { dlog("create reply channel failed: " + t); }
     }
 
@@ -1559,6 +1575,71 @@ public class MainActivity extends Activity {
             android.app.NotificationManager nm = (android.app.NotificationManager) getSystemService(android.content.Context.NOTIFICATION_SERVICE);
             if (nm != null) nm.cancel(REPLY_NOTIFICATION_ID);
         } catch (Throwable t) {}
+    }
+
+    void cancelActionNotification() {
+        try {
+            android.app.NotificationManager nm = (android.app.NotificationManager) getSystemService(android.content.Context.NOTIFICATION_SERVICE);
+            if (nm != null) nm.cancel(ACTION_NOTIFICATION_ID);
+        } catch (Throwable t) {}
+    }
+
+    void showActionNotification(String title, String text) {
+        try {
+            String t = title == null ? "" : title.trim();
+            if (t.isEmpty()) t = "需要你操作";
+            if (t.length() > 80) t = t.substring(0, 80) + "…";
+            String body = text == null ? "" : text.trim();
+            if (body.isEmpty()) body = "请回到 DSH 查看需要你处理的问题";
+            if (body.length() > 1600) body = body.substring(0, 1600) + "…";
+            android.app.Notification.Builder b = new android.app.Notification.Builder(this, ACTION_CHANNEL_ID);
+            b.setSmallIcon(android.R.drawable.stat_notify_chat)
+                    .setColor(0xFF4D6BFE)
+                    .setContentTitle(t)
+                    .setContentText(body)
+                    .setStyle(new android.app.Notification.BigTextStyle().bigText(body))
+                    .setSubText("需要操作")
+                    .setAutoCancel(true)
+                    .setCategory(android.app.Notification.CATEGORY_REMINDER)
+                    .setPriority(android.app.Notification.PRIORITY_HIGH)
+                    .setContentIntent(android.app.PendingIntent.getActivity(this, 1,
+                            new Intent(this, MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP),
+                            android.app.PendingIntent.FLAG_UPDATE_CURRENT | android.app.PendingIntent.FLAG_IMMUTABLE));
+            android.app.NotificationManager nm = (android.app.NotificationManager) getSystemService(android.content.Context.NOTIFICATION_SERVICE);
+            if (nm != null) nm.notify(ACTION_NOTIFICATION_ID, b.build());
+        } catch (Throwable t) { dlog("action notification failed: " + t); }
+    }
+
+    void notifyPendingActionIfNeeded() {
+        try {
+            String k = pendingActionKey == null ? "" : pendingActionKey;
+            if (k.isEmpty() || k.equals(actionNotifiedKey)) return;
+            showActionNotification(pendingActionTitle, pendingActionText);
+            actionNotifiedKey = k;
+        } catch (Throwable t) {}
+    }
+
+    void updatePendingAction(final String key, final String title, final String text) {
+        runOnUiThread(new Runnable() {
+            @Override public void run() {
+                try {
+                    String k = key == null ? "" : key.trim();
+                    if (k.isEmpty()) {
+                        pendingActionKey = "";
+                        pendingActionTitle = "";
+                        pendingActionText = "";
+                        actionNotifiedKey = "";
+                        cancelActionNotification();
+                        return;
+                    }
+                    if (!k.equals(pendingActionKey)) actionNotifiedKey = "";
+                    pendingActionKey = k;
+                    pendingActionTitle = title == null ? "" : title;
+                    pendingActionText = text == null ? "" : text;
+                    if (!resumed) notifyPendingActionIfNeeded();
+                } catch (Throwable t) {}
+            }
+        });
     }
 
     void showReplyNotification(String title, String text) {
@@ -1711,6 +1792,10 @@ public class MainActivity extends Activity {
                     if (!resumed) showReplyNotification(title, text);
                 }
             });
+        }
+        @JavascriptInterface
+        public void setPendingAction(final String key, final String title, final String text) {
+            updatePendingAction(key, title, text);
         }
     }
 
@@ -2411,6 +2496,34 @@ public class MainActivity extends Activity {
                 + "}"
                 + "function schedule(){if(window.__dshReplyScheduled)return;window.__dshReplyScheduled=true;Promise.resolve().then(function(){window.__dshReplyScheduled=false;check();});}"
                 + "try{var mo=new MutationObserver(schedule);mo.observe(document.body,{subtree:true,childList:true,attributes:true,attributeFilter:['data-chat-running','aria-hidden','data-chat-flow-kind','data-chat-flow-key','data-chat-node-key','hidden']});window.__dshReplyMO=mo;setInterval(schedule,1500);}catch(e){}"
+                + "check();"
+                + "})();";
+        try { v.evaluateJavascript(js, null); } catch (Throwable t) {}
+    }
+
+    void injectActionNotifier(WebView v) {
+        if (v == null) return;
+        String js = "(function(){"
+                + "if(window.__dshActionObserver)return;window.__dshActionObserver=true;"
+                + "function shown(el){var p=el;while(p&&p.nodeType===1){"
+                + "if(p.hidden)return false;"
+                + "if(p.getAttribute&&p.getAttribute('aria-hidden')==='true')return false;"
+                + "var cs=null;try{cs=getComputedStyle(p);}catch(e){}"
+                + "if(cs&&(cs.display==='none'||cs.visibility==='hidden'))return false;"
+                + "p=p.parentElement;}return true;}"
+                + "function limit(s,n){s=s||'';if(s.length>n)s=s.slice(0,n)+'...';return s;}"
+                + "var lastKey='';"
+                + "function check(){"
+                + "var cards=document.querySelectorAll('[data-question-key]');var found=null;"
+                + "for(var i=cards.length-1;i>=0;i--){var el=cards[i];if(!shown(el))continue;"
+                + "var k=el.getAttribute('data-question-key')||'';if(!k)continue;"
+                + "found={key:k,text:limit((el.innerText||'').trim(),1200)};break;}"
+                + "if(!found){if(lastKey){lastKey='';try{window.DSHMobile.setPendingAction('','','');}catch(e){}}return;}"
+                + "lastKey=found.key;"
+                + "try{window.DSHMobile.setPendingAction(found.key,'需要你操作',found.text||'请回到 DSH 查看需要你处理的问题');}catch(e){}"
+                + "}"
+                + "function schedule(){if(window.__dshActionScheduled)return;window.__dshActionScheduled=true;Promise.resolve().then(function(){window.__dshActionScheduled=false;check();});}"
+                + "try{var mo=new MutationObserver(schedule);mo.observe(document.body,{subtree:true,childList:true,attributes:true,attributeFilter:['data-question-key','aria-hidden','hidden']});window.__dshActionMO=mo;setInterval(schedule,1500);}catch(e){}"
                 + "check();"
                 + "})();";
         try { v.evaluateJavascript(js, null); } catch (Throwable t) {}
