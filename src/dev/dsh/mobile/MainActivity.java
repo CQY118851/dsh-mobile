@@ -395,7 +395,6 @@ public class MainActivity extends Activity {
         try { AppUpdater.onResume(this); } catch (Throwable t) {}
         cancelReplyNotification();
         cancelActionNotification();
-        actionNotifiedKey = "";
         try { if (getDisplay() != null) myDisplayId = getDisplay().getDisplayId(); } catch (Throwable t) {}
         scheduleLanCheck();
         startBgPreviewPolling();
@@ -426,6 +425,7 @@ public class MainActivity extends Activity {
     protected void onPause() {
         super.onPause();
         resumed = false;
+        actionNotifiedKey = "";
         notifyPendingActionIfNeeded();
         stopBgPreviewPolling();
     }
@@ -1658,7 +1658,7 @@ public class MainActivity extends Activity {
                     pendingActionKey = k;
                     pendingActionTitle = title == null ? "" : title;
                     pendingActionText = text == null ? "" : text;
-                    if (!resumed) notifyPendingActionIfNeeded();
+                    notifyPendingActionIfNeeded();
                 } catch (Throwable t) {}
             }
         });
@@ -2536,16 +2536,17 @@ public class MainActivity extends Activity {
                 + "function limit(s,n){s=s||'';if(s.length>n)s=s.slice(0,n)+'...';return s;}"
                 + "var lastKey='';"
                 + "function check(){"
-                + "var cards=document.querySelectorAll('[data-question-key]');var found=null;"
+                + "var cards=document.querySelectorAll('[data-question-key],[data-plan-review-key]');var found=null;"
                 + "for(var i=cards.length-1;i>=0;i--){var el=cards[i];if(!shown(el))continue;"
-                + "var k=el.getAttribute('data-question-key')||'';if(!k)continue;"
-                + "found={key:k,text:limit((el.innerText||'').trim(),1200)};break;}"
+                + "var plan=el.hasAttribute('data-plan-review-key');var k=(plan?'plan:':'question:')+(el.getAttribute(plan?'data-plan-review-key':'data-question-key')||'');"
+                + "if(k.length<8)continue;"
+                + "found={key:k,title:plan?'需要你审批':'需要你操作',text:limit((el.innerText||'').trim(),1200)};break;}"
                 + "if(!found){if(lastKey){lastKey='';try{window.DSHMobile.setPendingAction('','','');}catch(e){}}return;}"
                 + "lastKey=found.key;"
-                + "try{window.DSHMobile.setPendingAction(found.key,'需要你操作',found.text||'请回到 DSH 查看需要你处理的问题');}catch(e){}"
+                + "try{window.DSHMobile.setPendingAction(found.key,found.title,found.text||'请回到 DSH 查看需要你处理的问题');}catch(e){}"
                 + "}"
                 + "function schedule(){if(window.__dshActionScheduled)return;window.__dshActionScheduled=true;Promise.resolve().then(function(){window.__dshActionScheduled=false;check();});}"
-                + "try{var mo=new MutationObserver(schedule);mo.observe(document.body,{subtree:true,childList:true,attributes:true,attributeFilter:['data-question-key','aria-hidden','hidden']});window.__dshActionMO=mo;setInterval(schedule,1500);}catch(e){}"
+                + "try{var mo=new MutationObserver(schedule);mo.observe(document.body,{subtree:true,childList:true,attributes:true,attributeFilter:['data-question-key','data-plan-review-key','aria-hidden','hidden']});window.__dshActionMO=mo;setInterval(schedule,1500);}catch(e){}"
                 + "check();"
                 + "})();";
         try { v.evaluateJavascript(js, null); } catch (Throwable t) {}

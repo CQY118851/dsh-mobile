@@ -97,27 +97,28 @@ App 端固定读取最新 Release 里的两个资产：
 
 ```json
 {
-  "versionCode": 7,
-  "versionName": "1.0.6",
+  "versionCode": 8,
+  "versionName": "1.0.7",
   "asset": "DSH-Mobile.apk",
   "sha256": "<64 位小写 SHA-256>",
   "notes": "更新说明",
   "mirrors": [
-    "https://gh-proxy.com/https://github.com/CQY118851/dsh-mobile/releases/download/v1.0.6/DSH-Mobile.apk"
+    "https://gh-proxy.com/https://github.com/CQY118851/dsh-mobile/releases/download/v1.0.7/DSH-Mobile.apk"
   ]
 }
 ```
 
-- `DSH-Mobile.apk`：`AndroidManifest.xml` 的 `versionCode` 必须等于 `update.json` 的 `versionCode`（当前版本为 `7` / `1.0.6`）。
+- `DSH-Mobile.apk`：`AndroidManifest.xml` 的 `versionCode` 必须等于 `update.json` 的 `versionCode`（当前版本为 `8` / `1.0.7`）。
 - `mirrors` 可选，最多 6 个 HTTPS 地址；不提供时 App 会自动拼 `gh-proxy.com`、`gh-proxy.org` 镜像地址并保留 GitHub API 资产地址作为回退。
 
-发布步骤：构建 `build/app-signed.apk` → 复制为 `DSH-Mobile.apk` 并计算 `sha256sum` → 写入 `update.json`（可加 `mirrors`）→ 在 GitHub 创建 Release（tag 例如 `v1.0.6`，Assets 上传这两个文件）→ 手机/平板打开「设置 → 软件更新」检查并安装。首次安装需要允许 DSH Mobile「安装未知应用」。更新安装通过自定义 `ApkFileProvider`（`dev.dsh.mobile.apk`）授予系统安装器临时读取权限，无需外部存储权限，也不会清空 App 数据。
+发布步骤：构建 `build/app-signed.apk` → 复制为 `DSH-Mobile.apk` 并计算 `sha256sum` → 写入 `update.json`（可加 `mirrors`）→ 在 GitHub 创建 Release（tag 例如 `v1.0.7`，Assets 上传这两个文件）→ 手机/平板打开「设置 → 软件更新」检查并安装。首次安装需要允许 DSH Mobile「安装未知应用」。更新安装通过自定义 `ApkFileProvider`（`dev.dsh.mobile.apk`）授予系统安装器临时读取权限，无需外部存储权限，也不会清空 App 数据。
 
 ## 更新记录（2026-12-31）
 
 - 官方设置改为手机端两级页面（列表/详情）并保留插件设置分区；底部插件栏改为统一字号文档流自动换行，弹层样式隔离修复。
 - 新增 GitHub Releases 应用自更新（`AppUpdater.java`、`ApkFileProvider.java`、`REQUEST_INSTALL_PACKAGES`、`mobile_ui.js` 设置入口与自动检查）。
 - 应用更新改为后台下载 + Android 进度/完成通知，支持镜像自动切换、慢速线路自动跳过、SHA-256 校验和点击通知安装（`1.0.6`）。
+- 待处理问题/计划审批卡片在前台和后台都会立即发 Android 通知提醒，离开应用也不会漏掉；修复同在会话内只看前台导致不弹通知的问题（`1.0.7`）。
 - 「在文件夹显示」接入 Android 文件管理：`DeviceBridge` `/open-folder`、`WorkspaceDocumentsProvider`（回退用）、`engine-patches` 中 `dsh-native-command` 与 `dsh-host-open-in-app` 补丁；私有工作区自动镜像到 App 外部目录后由荣耀文件管理打开。
 - 新增「ADB 桥」「Termux」原生设置页（`AdbTermuxActivity.kt`）及官方设置列表入口；可测试内嵌 ADB、查看连接状态、直接运行 Termux 命令。
 - 新增「需要你操作」Android 高优先级通知：提问/确认卡片等待回答且 App 在后台或锁屏时弹出提醒，点击通知回到 App。
