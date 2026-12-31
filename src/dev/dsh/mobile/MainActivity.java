@@ -4,6 +4,7 @@ import android.app.Activity;
 import android.app.AlertDialog;
 import android.app.Dialog;
 import android.content.ClipData;
+import android.content.ComponentName;
 import android.content.ContentValues;
 import android.content.DialogInterface;
 import android.content.Intent;
@@ -15,6 +16,7 @@ import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.Message;
+import android.provider.DocumentsContract;
 import android.provider.MediaStore;
 import android.util.Log;
 import android.view.View;
@@ -27,6 +29,7 @@ import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
 import android.webkit.JavascriptInterface;
+import android.webkit.MimeTypeMap;
 import android.widget.AdapterView;
 import android.widget.ArrayAdapter;
 import android.widget.Button;
@@ -57,8 +60,10 @@ import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.zip.ZipEntry;
@@ -378,6 +383,7 @@ public class MainActivity extends Activity {
     protected void onResume() {
         super.onResume();
         resumed = true;
+        try { AppUpdater.onResume(this); } catch (Throwable t) {}
         cancelReplyNotification();
         try { if (getDisplay() != null) myDisplayId = getDisplay().getDisplayId(); } catch (Throwable t) {}
         scheduleLanCheck();
@@ -433,7 +439,9 @@ public class MainActivity extends Activity {
             s.setUserAgentString(s.getUserAgentString() + " DSHMobile/1.0");
         }
         web.setBackgroundColor(Color.WHITE);
-        try { WebView.setWebContentsDebuggingEnabled((getApplicationInfo().flags & android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0); } catch (Throwable t) {}
+        try {
+            WebView.setWebContentsDebuggingEnabled((getApplicationInfo().flags & android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0);
+        } catch (Throwable t) {}
         web.setWebViewClient(new WebViewClient() {
             @Override
             public void onPageFinished(WebView view, String url) {
@@ -448,6 +456,7 @@ public class MainActivity extends Activity {
                 injectSessionReporter(view);
                 injectReplyNotifier(view);
                 injectQuoteSpacing(view);
+                injectMobileUi(view);
                 String h = url == null ? "" : url;
                 String lip = lanIp();
                 boolean enginePage = h.contains("127.0.0.1:" + PORT) || h.contains("localhost:" + PORT) || (lip != null && h.contains(lip + ":" + PORT));
@@ -958,7 +967,6 @@ public class MainActivity extends Activity {
             + "if(!el)return;"
             + "var s=(el.innerText||el.textContent||'').trim();"
             + "var mb=t.closest?t.closest('button[data-dshm-mode-btn]'):null;"
-            + "if(s==='设置'&&e.isTrusted){e.preventDefault();try{e.stopPropagation();e.stopImmediatePropagation();}catch(_){};try{if(window.DSHMobile&&window.DSHMobile.openSettings)window.DSHMobile.openSettings();}catch(_){}}"
             + "if((mb||/^(标准模式|聊天模式|PTC 模式|极简模式|创造模式)$/.test(s))&&e.isTrusted){e.preventDefault();try{e.stopPropagation();e.stopImmediatePropagation();}catch(_){};try{if(window.DSHMobile&&window.DSHMobile.openModePicker)window.DSHMobile.openModePicker();}catch(_){}}"
             + "}catch(_){}},true);"
             + "}catch(e){}})()";
@@ -1213,6 +1221,7 @@ public class MainActivity extends Activity {
                         + "try{el.dispatchEvent(new PointerEvent('pointerdown',o));}catch(_){}try{el.dispatchEvent(new MouseEvent('mousedown',o));}catch(_){}"
                         + "try{el.dispatchEvent(new PointerEvent('pointerup',o));}catch(_){}try{el.dispatchEvent(new MouseEvent('mouseup',o));}catch(_){}"
                         + "try{el.dispatchEvent(new MouseEvent('click',o));}catch(_){}return true;}catch(_){return false;}}"
+                        + "if(window.__dshmSettingsBack&&window.__dshmSettingsBack())return '1';"
                         + "var cs0=document.querySelectorAll('button,[role=button],a,[tabindex]');for(var i0=0;i0<cs0.length;i0++){var ce0=cs0[i0];if(!vis(ce0))continue;var ct0=((ce0.innerText||ce0.textContent||'')+' '+(ce0.getAttribute('aria-label')||'')).trim();if(ct0==='关闭'){var r0=ce0.getBoundingClientRect();return 'tap:'+Math.round((r0.left+r0.width/2)*window.devicePixelRatio)+','+Math.round((r0.top+r0.height/2)*window.devicePixelRatio);}}"
                         + "var b=document.querySelector('button[aria-label=\"收起侧边栏\"],button[aria-label=\"关闭侧边栏\"]');if(b&&vis(b)){b.click();return '1';}"
                         + "var rb=document.querySelector('button[aria-label=\"收起右侧边栏\"]');if(rb&&vis(rb)){rb.click();return '1';}"
@@ -1630,7 +1639,46 @@ public class MainActivity extends Activity {
         }
         @JavascriptInterface
         public void openSettings() {
-            runOnUiThread(new Runnable() { @Override public void run() { startActivity(new Intent(MainActivity.this, SettingsActivity.class)); } });
+            runOnUiThread(new Runnable() { @Override public void run() {
+                try {
+                    if (web != null) {
+                        web.evaluateJavascript("(function(){try{return window.__dshmOpenSettings&&window.__dshmOpenSettings()?'1':'0';}catch(e){return '0';}})()", new ValueCallback<String>() {
+                            @Override public void onReceiveValue(String v) {
+                                boolean ok = v != null && v.contains("1");
+                                if (!ok) {
+                                    try { startActivity(new Intent(MainActivity.this, SettingsActivity.class)); } catch (Throwable t) {}
+                                }
+                            }
+                        });
+                        return;
+                    }
+                } catch (Throwable t) {}
+                try { startActivity(new Intent(MainActivity.this, SettingsActivity.class)); } catch (Throwable t) {}
+            } });
+        }
+        @JavascriptInterface
+        public void checkForUpdate() {
+            runOnUiThread(new Runnable() { @Override public void run() {
+                try { AppUpdater.check(MainActivity.this, true); } catch (Throwable t) {}
+            } });
+        }
+        @JavascriptInterface
+        public void autoCheckUpdate() {
+            runOnUiThread(new Runnable() { @Override public void run() {
+                try { AppUpdater.autoCheck(MainActivity.this); } catch (Throwable t) {}
+            } });
+        }
+        @JavascriptInterface
+        public void openAdbSettings() {
+            runOnUiThread(new Runnable() { @Override public void run() {
+                try { startActivity(new Intent(MainActivity.this, AdbTermuxActivity.class).putExtra("page", "adb")); } catch (Throwable t) {}
+            } });
+        }
+        @JavascriptInterface
+        public void openTermuxSettings() {
+            runOnUiThread(new Runnable() { @Override public void run() {
+                try { startActivity(new Intent(MainActivity.this, AdbTermuxActivity.class).putExtra("page", "termux")); } catch (Throwable t) {}
+            } });
         }
         @JavascriptInterface
         public void tapRightTool(final String kind) {
@@ -1992,6 +2040,181 @@ public class MainActivity extends Activity {
             String js = new String(out.toByteArray(), java.nio.charset.StandardCharsets.UTF_8);
             v.evaluateJavascript(js, null);
         } catch (Throwable t) { dlog("quote spacing inject: " + t); }
+    }
+
+    /** Mobile UI tweaks: official settings in list/detail two-level form, composer dock wrapping. */
+    void injectMobileUi(WebView v) {
+        if (v == null) return;
+        try {
+            java.io.InputStream in = getResources().openRawResource(R.raw.mobile_ui);
+            java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
+            byte[] b = new byte[4096];
+            int n;
+            while ((n = in.read(b)) > 0) out.write(b, 0, n);
+            in.close();
+            String js = new String(out.toByteArray(), java.nio.charset.StandardCharsets.UTF_8);
+            v.evaluateJavascript(js, null);
+        } catch (Throwable t) { dlog("mobile ui inject: " + t); }
+    }
+
+    /** Called by DeviceBridge on its worker thread; runs the Intent on the UI thread. */
+    String openPathFromBridge(final String rawPath, final boolean wantFolder) {
+        final String[] result = new String[1];
+        final CountDownLatch latch = new CountDownLatch(1);
+        runOnUiThread(new Runnable() {
+            @Override public void run() {
+                try { result[0] = openPathOnUi(rawPath, wantFolder); }
+                catch (Throwable t) { result[0] = bridgeError(String.valueOf(t)); }
+                finally { latch.countDown(); }
+            }
+        });
+        try { latch.await(8000, TimeUnit.MILLISECONDS); } catch (Throwable t) {}
+        return result[0] != null ? result[0] : bridgeError("timeout");
+    }
+
+    static String bridgeError(String msg) {
+        try { return "{\"ok\":false,\"error\":" + JSONObject.quote(String.valueOf(msg)) + "}"; } catch (Throwable t) { return "{\"ok\":false}"; }
+    }
+
+    static String bridgeOk(String via) {
+        try { return "{\"ok\":true,\"via\":" + JSONObject.quote(String.valueOf(via)) + "}"; } catch (Throwable t) { return "{\"ok\":true}"; }
+    }
+
+    static boolean pathUnder(File child, File parent) {
+        try {
+            String c = child.getCanonicalPath();
+            String p = parent.getCanonicalPath();
+            return c.equals(p) || c.startsWith(p + File.separator);
+        } catch (Throwable t) { return false; }
+    }
+
+    String mimeOfFile(File f) {
+        try {
+            String name = f.getName();
+            int dot = name.lastIndexOf('.');
+            if (dot >= 0 && dot < name.length() - 1) {
+                String ext = name.substring(dot + 1).toLowerCase();
+                String m = MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext);
+                if (m != null && !m.isEmpty()) return m;
+            }
+        } catch (Throwable t) {}
+        return "application/octet-stream";
+    }
+
+    String workspaceDocId(File folder, File home) {
+        try {
+            if (folder.getCanonicalPath().equals(home.getCanonicalPath())) return "home";
+            String rel = folder.getCanonicalPath().substring(home.getCanonicalPath().length() + 1);
+            return "home/" + rel.replace(File.separatorChar, '/');
+        } catch (Throwable t) { return null; }
+    }
+
+    /** Open a workspace/shared-storage folder in the phone's foreground file manager. */
+    String openFolderUi(File folder, boolean inHome, File home) {
+        if (!inHome) {
+            try {
+                String p = folder.getCanonicalPath();
+                if (p.startsWith("/storage/emulated/0")) p = "/sdcard" + p.substring("/storage/emulated/0".length());
+                Intent hi = new Intent(Intent.ACTION_VIEW);
+                hi.setComponent(new ComponentName("com.hihonor.filemanager", "com.hihonor.honorcloud.view.activity.category.StorageActivity"));
+                hi.setType("filemanager.dir/*");
+                hi.putExtra("curr_dir", p);
+                hi.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                startActivity(hi);
+                dlog("openFolder honor " + p);
+                return bridgeOk("honor-filemanager");
+            } catch (Throwable t) { dlog("openFolder honor failed: " + t); }
+            try {
+                String p = folder.getCanonicalPath();
+                String rel = p.startsWith("/storage/emulated/0") ? p.substring("/storage/emulated/0".length()) : p;
+                if (rel.startsWith("/")) rel = rel.substring(1);
+                String docId = "primary:" + rel;
+                Uri uri = Uri.parse("content://com.android.externalstorage.documents/document/" + Uri.encode(docId));
+                Intent di = new Intent(Intent.ACTION_VIEW);
+                di.setDataAndType(uri, DocumentsContract.Document.MIME_TYPE_DIR);
+                di.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
+                di.setPackage("com.android.documentsui");
+                startActivity(di);
+                dlog("openFolder documentsui " + uri);
+                return bridgeOk("documentsui");
+            } catch (Throwable t) {
+                dlog("openFolder documentsui failed: " + t);
+                return bridgeError("no file manager: " + t);
+            }
+        }
+        try {
+            String docId = workspaceDocId(folder, home);
+            if (docId == null) return bridgeError("not in workspace");
+            Uri uri = DocumentsContract.buildDocumentUri("dev.dsh.mobile.documents", docId);
+            Intent di = new Intent(Intent.ACTION_VIEW);
+            di.setDataAndType(uri, DocumentsContract.Document.MIME_TYPE_DIR);
+            di.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
+            di.setPackage("com.android.documentsui");
+            startActivity(di);
+            dlog("openFolder workspace " + uri);
+            return bridgeOk("documentsui-workspace");
+        } catch (Throwable t) {
+            dlog("openFolder workspace failed: " + t);
+            return bridgeError("cannot open workspace folder: " + t);
+        }
+    }
+
+    String openFileUi(File file, boolean inHome, File home, boolean inStorage, File storage) {
+        try {
+            String mime = mimeOfFile(file);
+            Uri uri;
+            if (inHome) {
+                String docId = workspaceDocId(file, home);
+                if (docId == null) return bridgeError("not in workspace");
+                uri = DocumentsContract.buildDocumentUri("dev.dsh.mobile.documents", docId);
+            } else if (inStorage) {
+                String p = file.getCanonicalPath();
+                String rel = p.substring(storage.getCanonicalPath().length());
+                if (rel.startsWith(File.separator)) rel = rel.substring(1);
+                uri = Uri.parse("content://com.android.externalstorage.documents/document/" + Uri.encode("primary:" + rel));
+            } else {
+                return bridgeError("path not allowed");
+            }
+            Intent vi = new Intent(Intent.ACTION_VIEW);
+            vi.setDataAndType(uri, mime);
+            vi.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
+            try {
+                Intent chooser = Intent.createChooser(vi, "打开方式");
+                chooser.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                startActivity(chooser);
+                return bridgeOk("chooser");
+            } catch (Throwable t1) {
+                startActivity(vi);
+                return bridgeOk("view");
+            }
+        } catch (Throwable t) {
+            dlog("openFile failed: " + t);
+            return bridgeError("cannot open file: " + t);
+        }
+    }
+
+    String openPathOnUi(String rawPath, boolean wantFolder) {
+        try {
+            if (rawPath == null || rawPath.trim().isEmpty()) return bridgeError("empty path");
+            File in = new File(rawPath.trim());
+            if (!in.isAbsolute()) return bridgeError("path must be absolute");
+            File file = in.getCanonicalFile();
+            File home = new File(getFilesDir(), "home").getCanonicalFile();
+            File storage = new File("/storage/emulated/0").getCanonicalFile();
+            boolean inHome = pathUnder(file, home);
+            boolean inStorage = pathUnder(file, storage);
+            if (!inHome && !inStorage) return bridgeError("path outside workspace and shared storage");
+            if (!file.exists()) return bridgeError("not found");
+            if (wantFolder || file.isDirectory()) {
+                File folder = file.isDirectory() ? file : file.getParentFile();
+                if (folder == null || !folder.exists()) return bridgeError("folder not found");
+                return openFolderUi(folder, inHome, home);
+            }
+            return openFileUi(file, inHome, home, inStorage, storage);
+        } catch (Throwable t) {
+            dlog("openPathOnUi failed: " + t);
+            return bridgeError(String.valueOf(t));
+        }
     }
 
     /** Android notification when the assistant finishes a reply while the app is in the background. */

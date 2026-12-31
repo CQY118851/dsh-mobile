@@ -19,6 +19,9 @@ src/dev/dsh/mobile/         # Kotlin + Java 源码
   DeviceBridge.java         # 本地设备桥 HTTP 服务（shell / termux / a11y / 内嵌 ADB）
   DshAccessibilityService.kt
   VirtualScreenRunner.java
+  WorkspaceDocumentsProvider.kt # 把 App 工作区以只读文档树交给系统文件管理器
+  AppUpdater.java           # GitHub Releases 应用自更新（下载 / SHA-256 校验 / 调起安装器）
+  ApkFileProvider.java      # 只向系统安装器提供已下载的更新 APK
 res/                        # 图标、无障碍配置等
 libs-java/                  # Shizuku API jar
 device-bridge/index.mjs     # 手机设备桥 MCP 服务器（Node）
@@ -58,6 +61,11 @@ Android 10+ 的 W^X 限制不允许 App 执行私有数据目录（`files/`）�
 - 右上 3 个工具按钮（工作区文件 / 新建终端 / 更多工具）注入官方顶栏 DOM（仅在欢迎/对话页），点击走 `DSHMobile.tapRightTool` → 真实 input tap。
 - 会话模式（设置 → 会话模式）：内置 4 个 + 自定义模式（如 考公答题 / 命理分析 / HiFi 选耳机），选择后把模式提示词写入系统提示词 personaPrefix 并重启引擎；点首页「标准模式」弹出可滑动选择列表。
 - 设置：统一使用 `Ui.kt` 设计系统（白底、行分隔、线性图标、16sp 标题、12sp 说明）；官方设置（账号/模型/用量/插件）合并到一页。
+- 设置（2026-12-31 起）：点击账号菜单里的「设置」直接进入**官方 DSH 设置界面**，手机竖屏使用「列表 → 详情」两级页面，自动返回上方工具栏；插件注册的「桌宠配置 / 费用 / bili 设置」等设置页与官方设置一起显示。旧的 `SettingsActivity / SettingPageActivity` 保留作原生能力兜底入口。
+- ADB 桥与 Termux 设置：官方设置列表底部新增「ADB 桥」「Termux」入口。ADB 桥页显示无线调试/内嵌 ADB/Shizuku/设备桥状态，可一键测试内嵌 ADB 并打开开发者选项；Termux 页可查看安装和执行状态、输入命令并执行、打开 Termux。两个页面统一使用原生 DSH Mobile 风格，不依赖 Shizuku，Termux 命令走本地 ADB `run-as com.termux`。
+- 底部插件栏：注入 CSS 把对话输入框下方的插件统计（轮次、Token、费用、上下文占用等）排成**连续文档流**：字号统一、按顺序挨个排、排不下自动换行；统计/费用/上下文点击弹层保留原功能。
+- 文件夹显示：官方「在文件夹显示 / 显示文件位置」在 Android 上通过引擎权限补丁（`dsh-native-command`、`dsh-host-open-in-app`）转发到 App 设备桥 `/open-folder`，前台打开系统自带文件管理器；公共目录用系统文件管理器直达目录，App 私有工作区通过 `WorkspaceDocumentsProvider` 以 DocumentsUI 打开，不占后台虚拟屏、不消耗模型 Token。
+- 软件更新：官方设置列表底部新增「软件更新」入口（也可在每次启动后每 24 小时静默检查一次）。读取 `https://github.com/CQY118851/dsh-mobile/releases/latest/download/update.json`，比较 `versionCode` 后下载 GitHub Release 中的 APK，校验 SHA-256 并通过系统安装器安装（不卸载、不清数据）。
 - 系统提示词可编辑（写 cordis.patch.yml 的 personaPrefix 并自动备份）；配置导出/导入；会话模式、思考显示（展开思考 / 中文思考）。
 - 设备能力：内嵌无线 ADB（基于 adb 配对密钥，经 adb-cli.mjs，**优先使用**）、Shizuku 仅作可选回退、无障碍服务、Termux run-as、虚拟屏（VirtualScreenRunner）、局域网访问开关。
 - 终端工具链：App 内 `bash` / `git` / `less` 可直接使用（`git init/commit/clone https` 已验证）；git 全局身份、HTTPS CA、credential.helper=store 已配置，可读写 GitHub 仓库。
@@ -79,6 +87,33 @@ Android 10+ 的 W^X 限制不允许 App 执行私有数据目录（`files/`）�
 - 引擎与 dsh-home 模板需自行准备；官方 dsh 版本兼容 0.3.0 系列。
 - 本仓库用于分享客户端实现，不含任何账号、令牌或用户数据。
 - 仓库地址：<https://github.com/CQY118851/dsh-mobile>。
+
+## GitHub Releases 应用更新
+
+App 端固定读取最新 Release 里的两个资产：
+
+- `update.json`：
+
+```json
+{
+  "versionCode": 4,
+  "versionName": "1.0.3",
+  "asset": "DSH-Mobile.apk",
+  "sha256": "<64 位小写 SHA-256>",
+  "notes": "更新说明"
+}
+```
+
+- `DSH-Mobile.apk`：`AndroidManifest.xml` 的 `versionCode` 必须等于 `update.json` 的 `versionCode`（当前版本为 `4` / `1.0.3`）。
+
+发布步骤：构建 `build/app-signed.apk` → 复制为 `DSH-Mobile.apk` 并计算 `sha256sum` → 写入 `update.json` → 在 GitHub 创建 Release（tag 例如 `v1.0.3`，Assets 上传这两个文件）→ 手机/平板打开「设置 → 软件更新」检查并安装。首次安装需要允许 DSH Mobile「安装未知应用」。更新安装通过自定义 `ApkFileProvider`（`dev.dsh.mobile.apk`）授予系统安装器临时读取权限，无需外部存储权限，也不会清空 App 数据。
+
+## 更新记录（2026-12-31）
+
+- 官方设置改为手机端两级页面（列表/详情）并保留插件设置分区；底部插件栏改为统一字号文档流自动换行，弹层样式隔离修复。
+- 新增 GitHub Releases 应用自更新（`AppUpdater.java`、`ApkFileProvider.java`、`REQUEST_INSTALL_PACKAGES`、`mobile_ui.js` 设置入口与自动检查）。
+- 「在文件夹显示」接入 Android 系统文件管理器：`DeviceBridge` `/open-folder`、`WorkspaceDocumentsProvider`、`engine-patches` 中 `dsh-native-command` 与 `dsh-host-open-in-app` 补丁。
+- 新增「ADB 桥」「Termux」原生设置页（`AdbTermuxActivity.kt`）及官方设置列表入口；可测试内嵌 ADB、查看连接状态、直接运行 Termux 命令。
 
 ## 更新记录（2026-12-27）
 

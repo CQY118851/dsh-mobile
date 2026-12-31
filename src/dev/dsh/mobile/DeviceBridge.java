@@ -166,6 +166,10 @@ public class DeviceBridge {
                 } catch (Throwable t) { out = "{\"error\":" + jsonStr(String.valueOf(t)) + "}"; }
             } else if ("/a11y/enable".equals(path)) {
                 out = autoEnableAccessibility();
+            } else if ("/open-folder".equals(path)) {
+                out = app.openPathFromBridge(q.get("path"), true);
+            } else if ("/open-file".equals(path)) {
+                out = app.openPathFromBridge(q.get("path"), false);
             } else if ("/clipboard".equals(path)) {
                 out = clipboardJson(q.get("text"));
             } else if ("/log".equals(path)) {

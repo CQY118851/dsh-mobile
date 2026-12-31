@@ -23,6 +23,8 @@ node engine-patches/apply-engine-patches.mjs /data/data/dev.dsh.mobile/files/eng
 | `node_modules/@deepseek-ai/dsh-experimental-translator/lib/index.js` | 翻译插件对**实时会话**的缓存查找/写入校验改读内存中的 Session 事件，不再每次翻译都从磁盘整段解码 20MB+ 的 `.jsonl.zstd`（长会话下会阻塞引擎主线程导致发送消息、上传文件变慢）；历史会话仍走原持久化路径。 |
 | `node_modules/@deepseek-ai/dsh-session-auto-resume/lib/client.js` | 自动恢复卡片的历史报告区增加“一键清空历史报告”按钮：一次 acknowledge 全部历史 run 的报告（只删报告，不动会话）；解决多个历史报告时只能逐个关闭、弹窗看起来关不掉的问题。 |
 | `node_modules/@deepseek-ai/dsh/lib/bin.js` | 启动时若调用方没有提供 packageManager，默认用随引擎安装的 `pnpm/bin/pnpm.mjs`（以 `process.execPath` 运行）。修复 App 内插件管理器/插件库（Discover）安装报 `spawn pnpm ENOENT`，原因为 App 的 PATH 中没有 `pnpm`。 |
+| `node_modules/@deepseek-ai/dsh-native-command/lib/index.js` | 让“在文件夹显示/打开文件”在 Android 上可用：`canOpenNativePath` 返回 true、`nativeFileManager` 返回 `directory`，`revealNativePath`/`openNativePathWithIntent` 改为调用 DSH Mobile 前台设备桥（`127.0.0.1:38472/open-folder|open-file`），由系统文件管理器或文件打开器直接打开，不调用模型、不占用后台虚拟屏。 |
+| `node_modules/@deepseek-ai/dsh-host-open-in-app/lib/index.js` | Android 上“在文件管理器中打开工作区”目录菜单可用：解析结果直接提供 `filemanager`（shell-open），实际打开动作同样经设备桥完成。 |
 
 ## 说明
 

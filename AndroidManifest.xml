@@ -1,8 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="dev.dsh.mobile"
-    android:versionCode="1"
-    android:versionName="1.0.0">
+    android:versionCode="4"
+    android:versionName="1.0.3">
     <uses-sdk android:minSdkVersion="29" android:targetSdkVersion="37" />
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
@@ -13,10 +13,12 @@
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
     <uses-permission android:name="moe.shizuku.manager.permission.API_V23" />
     <queries>
         <package android:name="com.tencent.mm" />
         <package android:name="com.omarea.vtools" />
+        <package android:name="com.termux" />
     </queries>
     <application
         android:label="DSH Mobile"
@@ -35,6 +37,23 @@
             android:enabled="true"
             android:exported="true"
             android:permission="android.permission.INTERACT_ACROSS_USERS_FULL" />
+        <provider
+            android:name=".WorkspaceDocumentsProvider"
+            android:authorities="dev.dsh.mobile.documents"
+            android:enabled="true"
+            android:exported="true"
+            android:grantUriPermissions="true"
+            android:permission="android.permission.MANAGE_DOCUMENTS">
+            <intent-filter>
+                <action android:name="android.content.action.DOCUMENTS_PROVIDER" />
+            </intent-filter>
+        </provider>
+        <provider
+            android:name=".ApkFileProvider"
+            android:authorities="dev.dsh.mobile.apk"
+            android:enabled="true"
+            android:exported="false"
+            android:grantUriPermissions="true" />
         <service
             android:name=".EngineService"
             android:exported="false"
@@ -121,6 +140,12 @@
             android:name=".SettingPageActivity"
             android:exported="false"
             android:label="设置"
+            android:theme="@android:style/Theme.Material.Light.NoActionBar"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden|uiMode|density|fontScale" />
+        <activity
+            android:name=".AdbTermuxActivity"
+            android:exported="false"
+            android:label="ADB 与 Termux"
             android:theme="@android:style/Theme.Material.Light.NoActionBar"
             android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden|uiMode|density|fontScale" />
         <activity
