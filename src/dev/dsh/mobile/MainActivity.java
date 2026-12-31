@@ -436,6 +436,7 @@ public class MainActivity extends Activity {
                 injectWindowOpen(view);
                 applyAiButtons();
                 injectSettingsIntercept(view);
+                injectModeLabel(view);
                 injectPickImageMenu(view);
                 injectRightTools(view);
                 injectAutoSidebar(view);
@@ -739,7 +740,8 @@ public class MainActivity extends Activity {
             p1.setTextSize(14);
             pick.addView(p1);
             TextView p2 = new TextView(this);
-            p2.setText("标准模式  ⌄");
+            String startModeLabel = currentModeLabel();
+            p2.setText((startModeLabel.isEmpty() ? "标准模式" : startModeLabel) + "  ⌄");
             p2.setTextColor(0xFF3A3F46);
             p2.setTextSize(14);
             p2.setPadding((int) (10 * d), (int) (4 * d), (int) (10 * d), (int) (4 * d));
@@ -951,11 +953,43 @@ public class MainActivity extends Activity {
             + "var el=t.closest?t.closest('button,[role=button],[role=menuitem],a,li'):null;"
             + "if(!el)return;"
             + "var s=(el.innerText||el.textContent||'').trim();"
+            + "var mb=t.closest?t.closest('button[data-dshm-mode-btn]'):null;"
             + "if(s==='设置'&&e.isTrusted){e.preventDefault();try{e.stopPropagation();e.stopImmediatePropagation();}catch(_){};try{if(window.DSHMobile&&window.DSHMobile.openSettings)window.DSHMobile.openSettings();}catch(_){}}"
-            + "if(/^(标准模式|聊天模式|PTC 模式|极简模式|创造模式)$/.test(s)&&e.isTrusted){e.preventDefault();try{e.stopPropagation();e.stopImmediatePropagation();}catch(_){};try{if(window.DSHMobile&&window.DSHMobile.openModePicker)window.DSHMobile.openModePicker();}catch(_){}}"
+            + "if((mb||/^(标准模式|聊天模式|PTC 模式|极简模式|创造模式)$/.test(s))&&e.isTrusted){e.preventDefault();try{e.stopPropagation();e.stopImmediatePropagation();}catch(_){};try{if(window.DSHMobile&&window.DSHMobile.openModePicker)window.DSHMobile.openModePicker();}catch(_){}}"
             + "}catch(_){}},true);"
             + "}catch(e){}})()";
         v.evaluateJavascript(js, null);
+    }
+
+    /** Reflect the current App session mode in the official mode label without breaking the mode picker. */
+    void injectModeLabel(WebView v) {
+        if (v == null) return;
+        String js = "(function(){try{"
+                + "if(window.__dshmApplyModeLabel){window.__dshmApplyModeLabel();return;}"
+                + "function txt(el){return String((el.innerText||el.textContent||'')).trim();}"
+                + "function rep(root,from,to){if(!from)return false;var w=document.createTreeWalker(root,NodeFilter.SHOW_TEXT,null,false);var n;while((n=w.nextNode())){var val=n.nodeValue||'';if(val.trim()===from){n.nodeValue=val.replace(from,to);return true;}}return false;}"
+                + "function inMenu(el){try{return !!(el.closest&&el.closest('[role=menu],[role=listbox],[role=dialog],[aria-modal=true]'));}catch(e){return false;}}"
+                + "var OFFICIAL=/^(标准模式|聊天模式|PTC 模式|极简模式|创造模式)$/;"
+                + "function getLabel(){try{return String(window.DSHMobile&&window.DSHMobile.getModeLabel?window.DSHMobile.getModeLabel():'').trim();}catch(e){return '';}}"
+                + "function markBtn(el){try{if(String(el.className||'').indexOf('seatLabel')<0)return;var b=el.closest&&el.closest('button[aria-haspopup=menu]');if(b)b.setAttribute('data-dshm-mode-btn','1');}catch(e){}}"
+                + "function removeDisplay(el){try{el.removeAttribute('data-dshm-mode-display');el.removeAttribute('data-dshm-mode-cur');el.removeAttribute('data-dshm-mode-orig');}catch(e){}}"
+                + "function apply(){"
+                + "var lbl=getLabel();"
+                + "var marked=document.querySelectorAll('[data-dshm-mode-display]');"
+                + "for(var i=0;i<marked.length;i++){var el=marked[i];if(!el.parentNode)continue;var cur=txt(el);var last=el.getAttribute('data-dshm-mode-cur')||'';"
+                + "if(!lbl){if(last&&cur===last){rep(el,last,'标准模式');}removeDisplay(el);continue;}"
+                + "if(cur===lbl){el.setAttribute('data-dshm-mode-cur',lbl);markBtn(el);continue;}"
+                + "if(cur==='标准模式'||(last&&cur===last)){rep(el,cur,lbl);el.setAttribute('data-dshm-mode-cur',lbl);markBtn(el);continue;}"
+                + "if(OFFICIAL.test(cur)){removeDisplay(el);}}"
+                + "if(!lbl)return;"
+                + "var labels=document.querySelectorAll('button[aria-haspopup=menu] span[class*=_seatLabel],span[class*=_label][title]');"
+                + "for(var j=0;j<labels.length;j++){var l=labels[j];if(!l.parentNode||inMenu(l))continue;if(txt(l)!=='标准模式')continue;if(rep(l,'标准模式',lbl)){l.setAttribute('data-dshm-mode-display','1');l.setAttribute('data-dshm-mode-orig','标准模式');l.setAttribute('data-dshm-mode-cur',lbl);markBtn(l);if(window.__dshmModeLast!==lbl){window.__dshmModeLast=lbl;try{console.log('dshm mode label -> '+lbl);}catch(_){}}}}"
+                + "}"
+                + "window.__dshmApplyModeLabel=apply;"
+                + "apply();"
+                + "if(!window.__dshmModeLabelTimer)window.__dshmModeLabelTimer=setInterval(apply,1200);"
+                + "}catch(e){}})()";
+        try { v.evaluateJavascript(js, null); } catch (Throwable t) {}
     }
 
     /** Add an "图片 image" item right after the official "文件 file" menu item; opens the system image picker. */
@@ -1601,6 +1635,10 @@ public class MainActivity extends Activity {
         @JavascriptInterface
         public void openModePicker() {
             runOnUiThread(new Runnable() { @Override public void run() { try { showModePicker(); } catch (Throwable t) {} } });
+        }
+        @JavascriptInterface
+        public String getModeLabel() {
+            return currentModeLabel();
         }
         @JavascriptInterface
         public void refreshBalance() {
@@ -2455,7 +2493,7 @@ public class MainActivity extends Activity {
 
     void openOfficialModeMenu() {
         if (web == null) return;
-        String js = "(function(){try{var els=document.querySelectorAll('button,[role=button]');for(var i=0;i<els.length;i++){var s=(els[i].innerText||els[i].textContent||'').trim();if(/^(标准模式|聊天模式|PTC 模式|极简模式|创造模式)$/.test(s)){els[i].click();return;}}for(var j=0;j<els.length;j++){var s2=(els[j].innerText||els[j].textContent||'').trim();if(s2.indexOf('模式')>=0&&s2.length<=12){els[j].click();return;}}}catch(e){}})()";
+        String js = "(function(){try{var mbs=document.querySelectorAll('button[data-dshm-mode-btn]');for(var k=0;k<mbs.length;k++){if(mbs[k].getClientRects().length){mbs[k].click();return;}}if(mbs.length){mbs[0].click();return;}var els=document.querySelectorAll('button,[role=button]');for(var i=0;i<els.length;i++){var s=(els[i].innerText||els[i].textContent||'').trim();if(/^(标准模式|聊天模式|PTC 模式|极简模式|创造模式)$/.test(s)){els[i].click();return;}}for(var j=0;j<els.length;j++){var s2=(els[j].innerText||els[j].textContent||'').trim();if(s2.indexOf('模式')>=0&&s2.length<=12){els[j].click();return;}}}catch(e){}})()";
         runOnUiThread(new Runnable() { @Override public void run() { try { web.evaluateJavascript(js, null); } catch (Throwable t) {} } });
     }
 
@@ -2529,6 +2567,29 @@ public class MainActivity extends Activity {
         writePrefixText(t);
         try { getSharedPreferences("dsh_mobile", MODE_PRIVATE).edit().putString("mode_current", id == null ? "default" : id).commit(); } catch (Throwable t2) {}
         restartEngine();
+    }
+
+    /** Friendly name of the App-level session mode; empty when the default mode is active. */
+    String currentModeLabel() {
+        try {
+            String id = getSharedPreferences("dsh_mobile", MODE_PRIVATE).getString("mode_current", "default");
+            if (id == null || id.isEmpty() || "default".equals(id)) return "";
+            if ("phone".equals(id)) return "手机操作";
+            if ("code".equals(id)) return "编程";
+            if ("chat".equals(id)) return "只聊天";
+            File f = new File(filesDir, "session-modes.json");
+            if (f.exists()) {
+                JSONArray arr = new JSONArray(new String(Files.readAllBytes(f.toPath()), StandardCharsets.UTF_8));
+                for (int i = 0; i < arr.length(); i++) {
+                    JSONObject o = arr.getJSONObject(i);
+                    if (id.equals(o.optString("id"))) {
+                        String nm = o.optString("name", "").trim();
+                        return nm.isEmpty() ? "自定义模式" : nm;
+                    }
+                }
+            }
+        } catch (Throwable t) {}
+        return "";
     }
 
     /** Show an http(s) web page inside the app (instead of leaving for the browser). */
