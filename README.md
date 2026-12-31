@@ -65,7 +65,7 @@ Android 10+ 的 W^X 限制不允许 App 执行私有数据目录（`files/`）�
 - ADB 桥与 Termux 设置：官方设置列表底部新增「ADB 桥」「Termux」入口。ADB 桥页显示无线调试/内嵌 ADB/Shizuku/设备桥状态，可一键测试内嵌 ADB 并打开开发者选项；Termux 页可查看安装和执行状态、输入命令并执行、打开 Termux。两个页面统一使用原生 DSH Mobile 风格，不依赖 Shizuku，Termux 命令走本地 ADB `run-as com.termux`。
 - 底部插件栏：注入 CSS 把对话输入框下方的插件统计（轮次、Token、费用、上下文占用等）排成**连续文档流**：字号统一、按顺序挨个排、排不下自动换行；统计/费用/上下文点击弹层保留原功能。
 - 文件夹显示：官方「在文件夹显示 / 显示文件位置」在 Android 上通过引擎权限补丁（`dsh-native-command`、`dsh-host-open-in-app`）转发到 App 设备桥 `/open-folder`，前台打开系统自带文件管理器；公共目录用系统文件管理器直达目录，App 私有工作区通过 `WorkspaceDocumentsProvider` 以 DocumentsUI 打开，不占后台虚拟屏、不消耗模型 Token。
-- 软件更新：官方设置列表底部新增「软件更新」入口（也可在每次启动后每 24 小时静默检查一次）。读取 `https://github.com/CQY118851/dsh-mobile/releases/latest/download/update.json`，比较 `versionCode` 后下载 GitHub Release 中的 APK，校验 SHA-256 并通过系统安装器安装（不卸载、不清数据）。
+- 软件更新：官方设置列表底部新增「软件更新」入口（也可在每次启动后每 24 小时静默检查一次）。优先通过 GitHub API 读取 `CQY118851/dsh-mobile` 最新 Release 的 `update.json` 与 APK（移动网络直连 github.com 不稳定时仍可用），失败再回退直连下载；比较 `versionCode` 后下载 APK，校验 SHA-256 并通过系统安装器安装（不卸载、不清数据）。
 - 系统提示词可编辑（写 cordis.patch.yml 的 personaPrefix 并自动备份）；配置导出/导入；会话模式、思考显示（展开思考 / 中文思考）。
 - 设备能力：内嵌无线 ADB（基于 adb 配对密钥，经 adb-cli.mjs，**优先使用**）、Shizuku 仅作可选回退、无障碍服务、Termux run-as、虚拟屏（VirtualScreenRunner）、局域网访问开关。
 - 终端工具链：App 内 `bash` / `git` / `less` 可直接使用（`git init/commit/clone https` 已验证）；git 全局身份、HTTPS CA、credential.helper=store 已配置，可读写 GitHub 仓库。

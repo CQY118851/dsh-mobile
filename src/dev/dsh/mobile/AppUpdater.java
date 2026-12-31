@@ -34,8 +34,12 @@ import java.net.HttpURLConnection;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
+import java.util.HashMap;
 import java.util.Locale;
+import java.util.Map;
 import java.util.regex.Pattern;
+
+import org.json.JSONArray;
 
 /**
  * GitHub Releases based self-updater. The release is expected to expose two assets:
@@ -43,6 +47,7 @@ import java.util.regex.Pattern;
  */
 public class AppUpdater {
     private static final String TAG = "DSHMobile";
+    private static final String API_LATEST = "https://api.github.com/repos/CQY118851/dsh-mobile/releases/latest";
     private static final String RELEASE_BASE = "https://github.com/CQY118851/dsh-mobile/releases/latest/download/";
     private static final String MANIFEST_URL = RELEASE_BASE + "update.json";
     private static final String PREF_LAST_CHECK = "app_update_last_check";
@@ -62,6 +67,7 @@ public class AppUpdater {
         int versionCode;
         String versionName;
         String asset;
+        String assetUrl;
         String sha256;
         String notes;
     }
@@ -165,7 +171,45 @@ public class AppUpdater {
     }
 
     private static UpdateInfo fetchManifest(Context ctx) throws Exception {
-        HttpURLConnection c = openFollowing(MANIFEST_URL);
+        try {
+            return fetchManifestViaApi();
+        } catch (Throwable t) {
+            // fall back to the web download route below
+        }
+        try {
+            UpdateInfo u = parseManifest(fetchText(MANIFEST_URL, "application/octet-stream"));
+            u.assetUrl = RELEASE_BASE + u.asset;
+            return u;
+        } catch (Throwable directError) {
+            throw directError;
+        }
+    }
+
+    /** GitHub web/objects hosts are sometimes unreachable on mobile networks; the API asset route is more reliable. */
+    private static UpdateInfo fetchManifestViaApi() throws Exception {
+        JSONObject release = new JSONObject(fetchText(API_LATEST, "application/vnd.github+json"));
+        JSONArray assets = release.optJSONArray("assets");
+        if (assets == null) throw new IOException("Release 缺少资源列表");
+        String manifestUrl = null;
+        Map<String, String> assetUrls = new HashMap<>();
+        for (int i = 0; i < assets.length(); i++) {
+            JSONObject a = assets.optJSONObject(i);
+            if (a == null) continue;
+            String name = a.optString("name", "");
+            String url = a.optString("url", "");
+            if (name.equals("update.json")) manifestUrl = url;
+            assetUrls.put(name, url);
+        }
+        if (manifestUrl == null || manifestUrl.isEmpty()) throw new IOException("Release 缺少 update.json");
+        UpdateInfo u = parseManifest(fetchText(manifestUrl, "application/octet-stream"));
+        String apkUrl = assetUrls.get(u.asset);
+        if (apkUrl == null || apkUrl.isEmpty()) throw new IOException("Release 缺少安装包 " + u.asset);
+        u.assetUrl = apkUrl;
+        return u;
+    }
+
+    private static String fetchText(String url, String accept) throws Exception {
+        HttpURLConnection c = openFollowing(url, accept);
         try {
             InputStream in = c.getInputStream();
             ByteArrayOutputStream out = new ByteArrayOutputStream();
@@ -178,23 +222,26 @@ public class AppUpdater {
                 out.write(buf, 0, n);
             }
             in.close();
-            String text = new String(out.toByteArray(), StandardCharsets.UTF_8).trim();
-            JSONObject jo = new JSONObject(text);
-            UpdateInfo u = new UpdateInfo();
-            u.versionCode = jo.getInt("versionCode");
-            u.versionName = jo.optString("versionName", "").trim();
-            u.asset = jo.optString("asset", "DSH-Mobile.apk").trim();
-            u.sha256 = jo.optString("sha256", "").trim().toLowerCase(Locale.US);
-            u.notes = jo.optString("notes", "").trim();
-            if (u.versionCode <= 0) throw new IOException("更新清单版本无效");
-            if (u.versionName.length() == 0) u.versionName = String.valueOf(u.versionCode);
-            if (!APK_NAME.matcher(u.asset).matches()) throw new IOException("更新包名称无效");
-            if (!SHA256.matcher(u.sha256).matches()) throw new IOException("更新包校验值无效");
-            if (u.notes.length() > 800) u.notes = u.notes.substring(0, 800) + "…";
-            return u;
+            return new String(out.toByteArray(), StandardCharsets.UTF_8).trim();
         } finally {
             c.disconnect();
         }
+    }
+
+    private static UpdateInfo parseManifest(String text) throws Exception {
+        JSONObject jo = new JSONObject(text);
+        UpdateInfo u = new UpdateInfo();
+        u.versionCode = jo.getInt("versionCode");
+        u.versionName = jo.optString("versionName", "").trim();
+        u.asset = jo.optString("asset", "DSH-Mobile.apk").trim();
+        u.sha256 = jo.optString("sha256", "").trim().toLowerCase(Locale.US);
+        u.notes = jo.optString("notes", "").trim();
+        if (u.versionCode <= 0) throw new IOException("更新清单版本无效");
+        if (u.versionName.length() == 0) u.versionName = String.valueOf(u.versionCode);
+        if (!APK_NAME.matcher(u.asset).matches()) throw new IOException("更新包名称无效");
+        if (!SHA256.matcher(u.sha256).matches()) throw new IOException("更新包校验值无效");
+        if (u.notes.length() > 800) u.notes = u.notes.substring(0, 800) + "…";
+        return u;
     }
 
     private static void showUpdateDialog(final Activity activity, final UpdateInfo info) {
@@ -319,14 +366,14 @@ public class AppUpdater {
             Toast.makeText(activity, "无法显示下载进度：" + t, Toast.LENGTH_LONG).show();
             return;
         }
-        final String apkUrl = RELEASE_BASE + info.asset;
+        final String apkUrl = info.assetUrl == null || info.assetUrl.isEmpty() ? RELEASE_BASE + info.asset : info.assetUrl;
         new Thread(new Runnable() {
             @Override public void run() {
                 String error = null;
                 FileOutputStream fos = null;
                 HttpURLConnection c = null;
                 try {
-                    c = openFollowing(apkUrl);
+                    c = openFollowing(apkUrl, "application/octet-stream");
                     long contentLength = -1;
                     try { contentLength = Long.parseLong(c.getHeaderField("Content-Length")); } catch (Throwable ignored) {}
                     if (contentLength > MAX_APK_BYTES) throw new IOException("更新包过大");
@@ -414,7 +461,7 @@ public class AppUpdater {
         }
     }
 
-    private static HttpURLConnection openFollowing(String url) throws Exception {
+    private static HttpURLConnection openFollowing(String url, String accept) throws Exception {
         URL current = new URL(url);
         for (int i = 0; i <= 5; i++) {
             HttpURLConnection c = (HttpURLConnection) current.openConnection();
@@ -423,7 +470,7 @@ public class AppUpdater {
             c.setReadTimeout(30000);
             c.setRequestProperty("User-Agent", "DSH-Mobile-Updater");
             c.setRequestProperty("Cache-Control", "no-cache");
-            c.setRequestProperty("Accept", "*/*");
+            c.setRequestProperty("Accept", accept == null ? "*/*" : accept);
             int code = c.getResponseCode();
             if (code == 301 || code == 302 || code == 303 || code == 307 || code == 308) {
                 String loc = c.getHeaderField("Location");
@@ -447,6 +494,7 @@ public class AppUpdater {
         if (s.contains("Unable to resolve host") || s.contains("UnknownHostException")) return "网络不可用或 GitHub 无法连接";
         if (s.contains("timeout") || s.contains("Timeout")) return "连接超时，请检查网络后重试";
         if (s.contains("HTTP 404")) return "GitHub 上还没有发布更新包";
+        if (s.contains("HTTP 403")) return "GitHub 访问受限，请稍后重试";
         return s;
     }
 }
