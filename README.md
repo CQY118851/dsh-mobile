@@ -65,7 +65,7 @@ Android 10+ 的 W^X 限制不允许 App 执行私有数据目录（`files/`）�
 - ADB 桥与 Termux 设置：官方设置列表底部新增「ADB 桥」「Termux」入口。ADB 桥页显示无线调试/内嵌 ADB/Shizuku/设备桥状态，可一键测试内嵌 ADB 并打开开发者选项；Termux 页可查看安装和执行状态、输入命令并执行、打开 Termux。两个页面统一使用原生 DSH Mobile 风格，不依赖 Shizuku，Termux 命令走本地 ADB `run-as com.termux`。
 - 底部插件栏：注入 CSS 把对话输入框下方的插件统计（轮次、Token、费用、上下文占用等）排成**连续文档流**：字号统一、按顺序挨个排、排不下自动换行；统计/费用/上下文点击弹层保留原功能。
 - 文件夹显示：官方「在文件夹显示 / 显示文件位置」在 Android 上通过引擎权限补丁（`dsh-native-command`、`dsh-host-open-in-app`）转发到 App 设备桥 `/open-folder`，前台用手机自带「文件管理」（荣耀文件管理器）打开；公共目录直达真实路径，App 私有工作区按需同步镜像到 `Android/data/dev.dsh.mobile/files/workspace-mirror/` 后用文件管理打开（跳过 `.git`、`node_modules` 等依赖目录，单次最多 1500 个文件 / 200MB；仅镜像查看，文件管理里的修改不会回写工作区），文件管理器不可用或镜像失败时才回退系统文件选择器。不占后台虚拟屏、不消耗模型 Token。
-- 软件更新：官方设置列表底部新增「软件更新」入口（也可在每次启动后每 24 小时静默检查一次）。优先通过 GitHub API 读取 `CQY118851/dsh-mobile` 最新 Release 的 `update.json` 与 APK（移动网络直连 github.com 不稳定时仍可用），失败再回退直连下载；比较 `versionCode` 后下载 APK，校验 SHA-256 并通过系统安装器安装（不卸载、不清数据）。
+- 软件更新：官方设置列表底部新增「软件更新」入口（也可在每次启动后每 24 小时静默检查一次）。优先通过 GitHub API 读取 `CQY118851/dsh-mobile` 最新 Release 的 `update.json` 与 APK（移动网络直连 github.com 不稳定时仍可用）；确认更新后立即转入**后台下载**，进度显示在 Android 通知栏，可继续使用应用。下载源支持 `update.json` 的 `mirrors` 数组、内建 `gh-proxy.com` / `gh-proxy.org` 镜像前缀和 GitHub API 资产地址，15 秒内不足 300KB 会自动切换下一线路；下载完校验 SHA-256，完成后通知栏弹出「已下载完成」，点击通知调起系统安装器安装（不卸载、不清数据）。
 - 操作提醒：当助手发出的提问/确认卡片（`data-question-key`）仍在等待回答且 App 不在前台（切屏/锁屏/息屏）时，通过高优先级 Android 通知「需要你操作」弹出提醒；点击通知回到 App，问题被回答或卡片消失后自动取消通知。
 - 系统提示词可编辑（写 cordis.patch.yml 的 personaPrefix 并自动备份）；配置导出/导入；会话模式、思考显示（展开思考 / 中文思考）。
 - 设备能力：内嵌无线 ADB（基于 adb 配对密钥，经 adb-cli.mjs，**优先使用**）、Shizuku 仅作可选回退、无障碍服务、Termux run-as、虚拟屏（VirtualScreenRunner）、局域网访问开关。
@@ -97,22 +97,27 @@ App 端固定读取最新 Release 里的两个资产：
 
 ```json
 {
-  "versionCode": 5,
-  "versionName": "1.0.4",
+  "versionCode": 7,
+  "versionName": "1.0.6",
   "asset": "DSH-Mobile.apk",
   "sha256": "<64 位小写 SHA-256>",
-  "notes": "更新说明"
+  "notes": "更新说明",
+  "mirrors": [
+    "https://gh-proxy.com/https://github.com/CQY118851/dsh-mobile/releases/download/v1.0.6/DSH-Mobile.apk"
+  ]
 }
 ```
 
-- `DSH-Mobile.apk`：`AndroidManifest.xml` 的 `versionCode` 必须等于 `update.json` 的 `versionCode`（当前版本为 `5` / `1.0.4`）。
+- `DSH-Mobile.apk`：`AndroidManifest.xml` 的 `versionCode` 必须等于 `update.json` 的 `versionCode`（当前版本为 `7` / `1.0.6`）。
+- `mirrors` 可选，最多 6 个 HTTPS 地址；不提供时 App 会自动拼 `gh-proxy.com`、`gh-proxy.org` 镜像地址并保留 GitHub API 资产地址作为回退。
 
-发布步骤：构建 `build/app-signed.apk` → 复制为 `DSH-Mobile.apk` 并计算 `sha256sum` → 写入 `update.json` → 在 GitHub 创建 Release（tag 例如 `v1.0.3`，Assets 上传这两个文件）→ 手机/平板打开「设置 → 软件更新」检查并安装。首次安装需要允许 DSH Mobile「安装未知应用」。更新安装通过自定义 `ApkFileProvider`（`dev.dsh.mobile.apk`）授予系统安装器临时读取权限，无需外部存储权限，也不会清空 App 数据。
+发布步骤：构建 `build/app-signed.apk` → 复制为 `DSH-Mobile.apk` 并计算 `sha256sum` → 写入 `update.json`（可加 `mirrors`）→ 在 GitHub 创建 Release（tag 例如 `v1.0.6`，Assets 上传这两个文件）→ 手机/平板打开「设置 → 软件更新」检查并安装。首次安装需要允许 DSH Mobile「安装未知应用」。更新安装通过自定义 `ApkFileProvider`（`dev.dsh.mobile.apk`）授予系统安装器临时读取权限，无需外部存储权限，也不会清空 App 数据。
 
 ## 更新记录（2026-12-31）
 
 - 官方设置改为手机端两级页面（列表/详情）并保留插件设置分区；底部插件栏改为统一字号文档流自动换行，弹层样式隔离修复。
 - 新增 GitHub Releases 应用自更新（`AppUpdater.java`、`ApkFileProvider.java`、`REQUEST_INSTALL_PACKAGES`、`mobile_ui.js` 设置入口与自动检查）。
+- 应用更新改为后台下载 + Android 进度/完成通知，支持镜像自动切换、慢速线路自动跳过、SHA-256 校验和点击通知安装（`1.0.6`）。
 - 「在文件夹显示」接入 Android 文件管理：`DeviceBridge` `/open-folder`、`WorkspaceDocumentsProvider`（回退用）、`engine-patches` 中 `dsh-native-command` 与 `dsh-host-open-in-app` 补丁；私有工作区自动镜像到 App 外部目录后由荣耀文件管理打开。
 - 新增「ADB 桥」「Termux」原生设置页（`AdbTermuxActivity.kt`）及官方设置列表入口；可测试内嵌 ADB、查看连接状态、直接运行 Termux 命令。
 - 新增「需要你操作」Android 高优先级通知：提问/确认卡片等待回答且 App 在后台或锁屏时弹出提醒，点击通知回到 App。

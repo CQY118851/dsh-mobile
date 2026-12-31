@@ -402,6 +402,27 @@ public class MainActivity extends Activity {
     }
 
     @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        try { setIntent(intent); } catch (Throwable t) {}
+        handleUpdaterIntent(intent);
+    }
+
+    void handleUpdaterIntent(Intent intent) {
+        if (intent == null) return;
+        try {
+            if (!intent.getBooleanExtra("dshm_install_update", false)) return;
+            intent.removeExtra("dshm_install_update");
+            try { setIntent(new Intent(this, MainActivity.class)); } catch (Throwable ignored) {}
+            new Handler(Looper.getMainLooper()).postDelayed(new Runnable() {
+                @Override public void run() {
+                    try { AppUpdater.installFromNotification(MainActivity.this); } catch (Throwable t) { dlog("updater intent: " + t); }
+                }
+            }, 350);
+        } catch (Throwable t) {}
+    }
+
+    @Override
     protected void onPause() {
         super.onPause();
         resumed = false;
@@ -680,6 +701,7 @@ public class MainActivity extends Activity {
             if (pu != null) loadEngineUrl(pu);
         }
         refreshAccountCodeAsync();
+        handleUpdaterIntent(getIntent());
     }
 
     /** Local ADB is the primary shell channel; Shizuku is only an optional fallback (other devices may lack it). */

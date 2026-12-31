@@ -2,6 +2,10 @@ package dev.dsh.mobile;
 
 import android.app.Activity;
 import android.app.AlertDialog;
+import android.app.Notification;
+import android.app.NotificationChannel;
+import android.app.NotificationManager;
+import android.app.PendingIntent;
 import android.content.ClipData;
 import android.content.Context;
 import android.content.DialogInterface;
@@ -14,6 +18,7 @@ import android.net.Uri;
 import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.SystemClock;
 import android.provider.Settings;
 import android.util.Log;
 import android.view.Gravity;
@@ -34,7 +39,9 @@ import java.net.HttpURLConnection;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
+import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.regex.Pattern;
@@ -54,6 +61,16 @@ public class AppUpdater {
     private static final long AUTO_CHECK_INTERVAL_MS = 24L * 60L * 60L * 1000L;
     private static final long MAX_MANIFEST_BYTES = 256L * 1024L;
     private static final long MAX_APK_BYTES = 600L * 1024L * 1024L;
+    private static final String CHANNEL_PROGRESS = "dsh_update_progress";
+    private static final String CHANNEL_DONE = "dsh_update_done";
+    private static final int NOTIFY_PROGRESS = 4101;
+    private static final int NOTIFY_DONE = 4102;
+    private static final long MIN_SPEED_CHECK_MS = 15000L;
+    private static final long MIN_SPEED_BYTES = 300L * 1024L;
+    private static final String[] BUILTIN_MIRROR_PREFIXES = new String[]{
+            "https://gh-proxy.com/",
+            "https://gh-proxy.org/"
+    };
     private static final Pattern APK_NAME = Pattern.compile("[A-Za-z0-9._-]+\\.apk");
     private static final Pattern SHA256 = Pattern.compile("[0-9a-fA-F]{64}");
     private static final Handler MAIN = new Handler(Looper.getMainLooper());
@@ -70,6 +87,7 @@ public class AppUpdater {
         String assetUrl;
         String sha256;
         String notes;
+        final List<String> mirrors = new ArrayList<String>();
     }
 
     private AppUpdater() {}
@@ -139,6 +157,7 @@ public class AppUpdater {
         }
         checking = true;
         final Context app = activity.getApplicationContext();
+        if (!downloading) cancelProgressNotification(app);
         new Thread(new Runnable() {
             @Override public void run() {
                 UpdateInfo info = null;
@@ -241,6 +260,15 @@ public class AppUpdater {
         if (!APK_NAME.matcher(u.asset).matches()) throw new IOException("更新包名称无效");
         if (!SHA256.matcher(u.sha256).matches()) throw new IOException("更新包校验值无效");
         if (u.notes.length() > 800) u.notes = u.notes.substring(0, 800) + "…";
+        JSONArray mirrors = jo.optJSONArray("mirrors");
+        if (mirrors != null) {
+            for (int i = 0; i < mirrors.length() && u.mirrors.size() < 6; i++) {
+                String m = mirrors.optString(i, "").trim();
+                if (m.startsWith("https://") && m.length() <= 600 && !u.mirrors.contains(m)) {
+                    u.mirrors.add(m);
+                }
+            }
+        }
         return u;
     }
 
@@ -250,7 +278,7 @@ public class AppUpdater {
         msg.append("当前版本：").append(versionText(activity)).append("\n");
         msg.append("新版本：").append(info.versionName).append(" (").append(info.versionCode).append(")\n");
         if (info.notes.length() > 0) msg.append("\n").append(info.notes).append("\n");
-        msg.append("\n将从 GitHub 下载安装包并调用系统安装器，安装不会清除现有数据。");
+        msg.append("\n点“立即更新”后会立即转入后台下载，进度显示在安卓通知栏，可继续使用本应用；下载完成后点通知安装，不会清除现有数据。");
         try {
             new AlertDialog.Builder(activity)
                     .setTitle("发现新版本 " + info.versionName)
@@ -282,7 +310,7 @@ public class AppUpdater {
     private static void showPermissionDialog(final Activity activity) {
         new AlertDialog.Builder(activity)
                 .setTitle("需要安装权限")
-                .setMessage("为了安装下载的更新包，请允许“DSH Mobile”安装未知应用。打开权限后返回本应用即可继续下载安装。")
+                .setMessage("为了安装下载的更新包，请允许“DSH Mobile”安装未知应用。打开权限后返回本应用即可继续后台下载。")
                 .setPositiveButton("去开启", new DialogInterface.OnClickListener() {
                     @Override public void onClick(DialogInterface d, int w) {
                         try {
@@ -312,12 +340,20 @@ public class AppUpdater {
 
     /** Called from MainActivity.onResume to resume an update after the user granted install permission. */
     public static void onResume(final Activity activity) {
-        if (!waitingPermission || activity == null) return;
+        if (activity == null) return;
+        Context app = activity.getApplicationContext();
+        if (!downloading) cancelProgressNotification(app);
+        if (!waitingPermission) return;
         waitingPermission = false;
         if (canInstallPackages(activity)) {
-            if (pendingUpdate != null) startDownload(activity);
+            File dst = new File(new File(activity.getCacheDir(), "update"), ApkFileProvider.UPDATE_NAME);
+            if (dst.exists() && dst.length() > 0) {
+                launchInstaller(activity, dst);
+            } else if (pendingUpdate != null) {
+                startDownload(activity);
+            }
         } else {
-            Toast.makeText(activity, "尚未授予“安装未知应用”权限", Toast.LENGTH_LONG).show();
+            Toast.makeText(activity, "尚未授予“安装未知应用”权限；已保留下载进度，授权后会自动继续", Toast.LENGTH_LONG).show();
         }
     }
 
@@ -328,119 +364,240 @@ public class AppUpdater {
             return;
         }
         if (downloading) {
-            Toast.makeText(activity, "正在下载更新，请稍候", Toast.LENGTH_SHORT).show();
+            Toast.makeText(activity, "正在后台下载更新，可在通知栏查看进度", Toast.LENGTH_SHORT).show();
             return;
         }
         downloading = true;
+        waitingPermission = false;
         final Context app = activity.getApplicationContext();
         final File dir = new File(app.getCacheDir(), "update");
         try { dir.mkdirs(); } catch (Throwable ignored) {}
         final File tmp = new File(dir, "update.apk.tmp");
         final File dst = new File(dir, ApkFileProvider.UPDATE_NAME);
-        final ProgressBar bar = new ProgressBar(activity, null, android.R.attr.progressBarStyleHorizontal);
-        bar.setMax(100);
-        bar.setProgress(0);
-        final TextView pct = new TextView(activity);
-        pct.setText("0%");
-        pct.setTextColor(Color.rgb(31, 35, 40));
-        pct.setGravity(Gravity.END);
-        int pad = (int) (20 * activity.getResources().getDisplayMetrics().density);
-        FrameLayout box = new FrameLayout(activity);
-        box.setPadding(pad, pad / 2, pad, 0);
-        FrameLayout.LayoutParams barLp = new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        barLp.bottomMargin = (int) (20 * activity.getResources().getDisplayMetrics().density);
-        box.addView(bar, barLp);
-        FrameLayout.LayoutParams pctLp = new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        pctLp.topMargin = (int) (22 * activity.getResources().getDisplayMetrics().density);
-        box.addView(pct, pctLp);
-        final AlertDialog dialog;
-        try {
-            dialog = new AlertDialog.Builder(activity)
-                    .setTitle("正在下载 " + info.versionName)
-                    .setView(box)
-                    .setCancelable(false)
-                    .create();
-            dialog.show();
-        } catch (Throwable t) {
+        try { if (tmp.exists()) tmp.delete(); } catch (Throwable ignored) {}
+        cancelDoneNotification(app);
+        showProgressNotification(app, info, 0, 0, -1);
+        Toast.makeText(activity, "已转入后台下载，进度显示在通知栏", Toast.LENGTH_SHORT).show();
+        final List<String> sources = buildSources(info);
+        if (sources.isEmpty()) {
             downloading = false;
-            Toast.makeText(activity, "无法显示下载进度：" + t, Toast.LENGTH_LONG).show();
+            cancelProgressNotification(app);
+            showFailedNotification(app, info, "没有可用的下载地址");
             return;
         }
-        final String apkUrl = info.assetUrl == null || info.assetUrl.isEmpty() ? RELEASE_BASE + info.asset : info.assetUrl;
         new Thread(new Runnable() {
             @Override public void run() {
                 String error = null;
-                FileOutputStream fos = null;
-                HttpURLConnection c = null;
+                boolean ok = false;
+                Exception lastErr = null;
                 try {
-                    c = openFollowing(apkUrl, "application/octet-stream");
-                    long contentLength = -1;
-                    try { contentLength = Long.parseLong(c.getHeaderField("Content-Length")); } catch (Throwable ignored) {}
-                    if (contentLength > MAX_APK_BYTES) throw new IOException("更新包过大");
-                    InputStream in = c.getInputStream();
-                    fos = new FileOutputStream(tmp);
-                    MessageDigest md = MessageDigest.getInstance("SHA-256");
-                    byte[] buf = new byte[16384];
-                    int n;
-                    long total = 0;
-                    final int[] lastPct = { -1 };
-                    while ((n = in.read(buf)) > 0) {
-                        total += n;
-                        if (total > MAX_APK_BYTES) throw new IOException("更新包过大");
-                        fos.write(buf, 0, n);
-                        md.update(buf, 0, n);
-                        if (contentLength > 0) {
-                            final int p = (int) Math.min(100, total * 100 / contentLength);
-                            if (p != lastPct[0]) {
-                                lastPct[0] = p;
-                                MAIN.post(new Runnable() {
-                                    @Override public void run() {
-                                        try { bar.setProgress(p); pct.setText(p + "%"); } catch (Throwable ignored) {}
+                    for (int si = 0; si < sources.size() && !ok; si++) {
+                        if (Thread.currentThread().isInterrupted()) throw new IOException("下载已取消");
+                        HttpURLConnection c = null;
+                        try {
+                            if (si > 0) showProgressNotification(app, info, 0, 0, -1);
+                            c = openFollowing(sources.get(si), "application/octet-stream");
+                            long contentLength = -1;
+                            try { contentLength = Long.parseLong(c.getHeaderField("Content-Length")); } catch (Throwable ignored) {}
+                            if (contentLength > MAX_APK_BYTES) throw new IOException("更新包过大");
+                            try { if (tmp.exists()) tmp.delete(); } catch (Throwable ignored) {}
+                            MessageDigest md = MessageDigest.getInstance("SHA-256");
+                            long total = 0;
+                            long started = SystemClock.elapsedRealtime();
+                            long lastNotify = 0;
+                            int lastPct = -1;
+                            try (InputStream in = c.getInputStream(); FileOutputStream fos = new FileOutputStream(tmp)) {
+                                byte[] buf = new byte[16384];
+                                int n;
+                                while ((n = in.read(buf)) > 0) {
+                                    total += n;
+                                    if (total > MAX_APK_BYTES) throw new IOException("更新包过大");
+                                    fos.write(buf, 0, n);
+                                    md.update(buf, 0, n);
+                                    long now = SystemClock.elapsedRealtime();
+                                    if (now - started > MIN_SPEED_CHECK_MS && total < MIN_SPEED_BYTES) {
+                                        throw new IOException("下载速度过慢");
                                     }
-                                });
+                                    int p = contentLength > 0 ? (int) Math.min(100, total * 100 / contentLength) : -1;
+                                    if ((p != lastPct && p >= 0) || now - lastNotify >= 1000) {
+                                        lastPct = p;
+                                        lastNotify = now;
+                                        showProgressNotification(app, info, p, total, contentLength);
+                                    }
+                                }
                             }
+                            byte[] digest = md.digest();
+                            StringBuilder sb = new StringBuilder();
+                            for (byte b : digest) sb.append(String.format(Locale.US, "%02x", b));
+                            String got = sb.toString();
+                            if (!got.equalsIgnoreCase(info.sha256)) throw new IOException("更新包校验失败");
+                            if (dst.exists()) dst.delete();
+                            if (!tmp.renameTo(dst)) throw new IOException("保存更新包失败");
+                            ok = true;
+                        } catch (Exception e) {
+                            lastErr = e;
+                            try { if (tmp.exists()) tmp.delete(); } catch (Throwable ignored) {}
+                            Log.w(TAG, "update source " + si + " failed: " + e);
+                        } finally {
+                            if (c != null) c.disconnect();
                         }
                     }
-                    in.close();
-                    fos.flush();
-                    fos.close();
-                    fos = null;
-                    byte[] digest = md.digest();
-                    StringBuilder sb = new StringBuilder();
-                    for (byte b : digest) sb.append(String.format(Locale.US, "%02x", b));
-                    String got = sb.toString();
-                    if (!got.equalsIgnoreCase(info.sha256)) {
-                        throw new IOException("更新包校验失败");
-                    }
-                    if (dst.exists()) dst.delete();
-                    if (!tmp.renameTo(dst)) throw new IOException("保存更新包失败");
-                    MAIN.post(new Runnable() {
-                        @Override public void run() {
-                            downloading = false;
-                            try { dialog.dismiss(); } catch (Throwable ignored) {}
-                            if (activity.isFinishing() || activity.isDestroyed()) return;
-                            pendingUpdate = null;
-                            launchInstaller(activity, dst);
-                        }
-                    });
+                    if (!ok) throw (lastErr != null ? lastErr : new IOException("下载失败"));
+                    downloading = false;
+                    cancelProgressNotification(app);
+                    showDoneNotification(app, info);
                 } catch (Throwable t) {
-                    error = friendlyError(t);
-                    final String err = error;
-                    try { if (fos != null) fos.close(); } catch (Throwable ignored) {}
+                    downloading = false;
                     try { tmp.delete(); } catch (Throwable ignored) {}
-                    MAIN.post(new Runnable() {
-                        @Override public void run() {
-                            downloading = false;
-                            try { dialog.dismiss(); } catch (Throwable ignored) {}
-                            if (activity.isFinishing() || activity.isDestroyed()) return;
-                            showInfo(activity, "更新下载失败", err);
-                        }
-                    });
-                } finally {
-                    if (c != null) c.disconnect();
+                    error = friendlyError(t);
+                    cancelProgressNotification(app);
+                    showFailedNotification(app, info, error);
                 }
             }
         }, "dsh-update-download").start();
+    }
+
+    private static List<String> buildSources(UpdateInfo info) {
+        List<String> out = new ArrayList<String>();
+        for (String m : info.mirrors) {
+            if (!out.contains(m)) out.add(m);
+        }
+        String direct = "https://github.com/CQY118851/dsh-mobile/releases/download/v" + info.versionName + "/" + info.asset;
+        for (String prefix : BUILTIN_MIRROR_PREFIXES) {
+            String m = prefix + direct;
+            if (!out.contains(m)) out.add(m);
+        }
+        if (info.assetUrl != null && !info.assetUrl.isEmpty() && !out.contains(info.assetUrl)) out.add(info.assetUrl);
+        if (!out.contains(direct)) out.add(direct);
+        return out;
+    }
+
+    /** Called when the user taps the "update downloaded" notification. */
+    public static void installFromNotification(final Activity activity) {
+        if (activity == null) return;
+        final File dst = new File(new File(activity.getCacheDir(), "update"), ApkFileProvider.UPDATE_NAME);
+        if (!dst.exists() || dst.length() == 0) {
+            showInfo(activity, "更新包不存在", "请重新检查更新并下载更新包。");
+            return;
+        }
+        if (!canInstallPackages(activity)) {
+            waitingPermission = true;
+            showPermissionDialog(activity);
+            return;
+        }
+        cancelDoneNotification(activity.getApplicationContext());
+        launchInstaller(activity, dst);
+    }
+
+    private static void ensureUpdateChannels(Context ctx) {
+        NotificationManager nm = (NotificationManager) ctx.getSystemService(Context.NOTIFICATION_SERVICE);
+        if (nm == null) return;
+        if (nm.getNotificationChannel(CHANNEL_PROGRESS) == null) {
+            NotificationChannel ch = new NotificationChannel(CHANNEL_PROGRESS, "应用更新下载", NotificationManager.IMPORTANCE_LOW);
+            ch.setDescription("后台下载应用更新包的进度");
+            ch.setShowBadge(false);
+            nm.createNotificationChannel(ch);
+        }
+        if (nm.getNotificationChannel(CHANNEL_DONE) == null) {
+            NotificationChannel ch = new NotificationChannel(CHANNEL_DONE, "应用更新完成", NotificationManager.IMPORTANCE_HIGH);
+            ch.setDescription("更新包下载完成或失败时的提醒");
+            nm.createNotificationChannel(ch);
+        }
+    }
+
+    private static PendingIntent appIntent(Context ctx, int requestCode, boolean install) {
+        Intent i = new Intent(ctx, MainActivity.class);
+        i.addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+        if (install) i.putExtra("dshm_install_update", true);
+        return PendingIntent.getActivity(ctx, requestCode, i,
+                PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+    }
+
+    private static void showProgressNotification(Context ctx, UpdateInfo info, int pct, long total, long length) {
+        try {
+            ensureUpdateChannels(ctx);
+            NotificationManager nm = (NotificationManager) ctx.getSystemService(Context.NOTIFICATION_SERVICE);
+            if (nm == null) return;
+            String text;
+            if (length > 0 && pct >= 0) {
+                text = "已下载 " + pct + "%（" + fmtMB(total) + " / " + fmtMB(length) + "）";
+            } else if (total > 0) {
+                text = "已下载 " + fmtMB(total) + "，正在切换下载线路";
+            } else {
+                text = "正在连接下载线路…";
+            }
+            Notification.Builder b = new Notification.Builder(ctx, CHANNEL_PROGRESS)
+                    .setSmallIcon(android.R.drawable.stat_sys_download)
+                    .setColor(0xFF4D6BFE)
+                    .setContentTitle("正在后台下载更新 " + info.versionName)
+                    .setContentText(text)
+                    .setProgress(100, pct >= 0 ? pct : 0, pct < 0)
+                    .setOngoing(true)
+                    .setOnlyAlertOnce(true)
+                    .setCategory(Notification.CATEGORY_PROGRESS)
+                    .setContentIntent(appIntent(ctx, 11, false));
+            nm.notify(NOTIFY_PROGRESS, b.build());
+        } catch (Throwable t) {
+            Log.w(TAG, "progress notify: " + t);
+        }
+    }
+
+    private static String fmtMB(long bytes) {
+        if (bytes <= 0) return "0 MB";
+        return String.format(Locale.US, "%.1f MB", bytes / (1024.0 * 1024.0));
+    }
+
+    private static void showDoneNotification(Context ctx, UpdateInfo info) {
+        try {
+            ensureUpdateChannels(ctx);
+            NotificationManager nm = (NotificationManager) ctx.getSystemService(Context.NOTIFICATION_SERVICE);
+            if (nm == null) return;
+            Notification.Builder b = new Notification.Builder(ctx, CHANNEL_DONE)
+                    .setSmallIcon(android.R.drawable.stat_sys_download_done)
+                    .setColor(0xFF4D6BFE)
+                    .setContentTitle("更新 " + info.versionName + " 已下载完成")
+                    .setContentText("点击安装新版本；安装不会清除现有数据")
+                    .setAutoCancel(true)
+                    .setVisibility(Notification.VISIBILITY_PUBLIC)
+                    .setCategory(Notification.CATEGORY_STATUS)
+                    .setContentIntent(appIntent(ctx, 12, true));
+            nm.notify(NOTIFY_DONE, b.build());
+        } catch (Throwable t) {
+            Log.w(TAG, "done notify: " + t);
+        }
+    }
+
+    private static void showFailedNotification(Context ctx, UpdateInfo info, String error) {
+        try {
+            ensureUpdateChannels(ctx);
+            NotificationManager nm = (NotificationManager) ctx.getSystemService(Context.NOTIFICATION_SERVICE);
+            if (nm == null) return;
+            Notification.Builder b = new Notification.Builder(ctx, CHANNEL_DONE)
+                    .setSmallIcon(android.R.drawable.stat_notify_error)
+                    .setColor(0xFF4D6BFE)
+                    .setContentTitle("更新 " + info.versionName + " 下载失败")
+                    .setContentText(error + "，点击重新检查更新")
+                    .setAutoCancel(true)
+                    .setVisibility(Notification.VISIBILITY_PUBLIC)
+                    .setContentIntent(appIntent(ctx, 13, false));
+            nm.notify(NOTIFY_DONE, b.build());
+        } catch (Throwable t) {
+            Log.w(TAG, "fail notify: " + t);
+        }
+    }
+
+    private static void cancelProgressNotification(Context ctx) {
+        try {
+            NotificationManager nm = (NotificationManager) ctx.getSystemService(Context.NOTIFICATION_SERVICE);
+            if (nm != null) nm.cancel(NOTIFY_PROGRESS);
+        } catch (Throwable ignored) {}
+    }
+
+    private static void cancelDoneNotification(Context ctx) {
+        try {
+            NotificationManager nm = (NotificationManager) ctx.getSystemService(Context.NOTIFICATION_SERVICE);
+            if (nm != null) nm.cancel(NOTIFY_DONE);
+        } catch (Throwable ignored) {}
     }
 
     private static void launchInstaller(final Activity activity, File apk) {
