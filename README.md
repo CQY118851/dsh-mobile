@@ -64,7 +64,7 @@ Android 10+ 的 W^X 限制不允许 App 执行私有数据目录（`files/`）�
 - 设置（2026-12-31 起）：点击账号菜单里的「设置」直接进入**官方 DSH 设置界面**，手机竖屏使用「列表 → 详情」两级页面，自动返回上方工具栏；插件注册的「桌宠配置 / 费用 / bili 设置」等设置页与官方设置一起显示。旧的 `SettingsActivity / SettingPageActivity` 保留作原生能力兜底入口。
 - ADB 桥与 Termux 设置：官方设置列表底部新增「ADB 桥」「Termux」入口。ADB 桥页显示无线调试/内嵌 ADB/Shizuku/设备桥状态，可一键测试内嵌 ADB 并打开开发者选项；Termux 页可查看安装和执行状态、输入命令并执行、打开 Termux。两个页面统一使用原生 DSH Mobile 风格，不依赖 Shizuku，Termux 命令走本地 ADB `run-as com.termux`。
 - 底部插件栏：注入 CSS 把对话输入框下方的插件统计（轮次、Token、费用、上下文占用等）排成**连续文档流**：字号统一、按顺序挨个排、排不下自动换行；统计/费用/上下文点击弹层保留原功能。
-- 文件夹显示：官方「在文件夹显示 / 显示文件位置」在 Android 上通过引擎权限补丁（`dsh-native-command`、`dsh-host-open-in-app`）转发到 App 设备桥 `/open-folder`，前台打开系统自带文件管理器；公共目录用系统文件管理器直达目录，App 私有工作区通过 `WorkspaceDocumentsProvider` 以 DocumentsUI 打开，不占后台虚拟屏、不消耗模型 Token。
+- 文件夹显示：官方「在文件夹显示 / 显示文件位置」在 Android 上通过引擎权限补丁（`dsh-native-command`、`dsh-host-open-in-app`）转发到 App 设备桥 `/open-folder`，前台用手机自带「文件管理」（荣耀文件管理器）打开；公共目录直达真实路径，App 私有工作区按需同步镜像到 `Android/data/dev.dsh.mobile/files/workspace-mirror/` 后用文件管理打开（跳过 `.git`、`node_modules` 等依赖目录，单次最多 1500 个文件 / 200MB；仅镜像查看，文件管理里的修改不会回写工作区），文件管理器不可用或镜像失败时才回退系统文件选择器。不占后台虚拟屏、不消耗模型 Token。
 - 软件更新：官方设置列表底部新增「软件更新」入口（也可在每次启动后每 24 小时静默检查一次）。优先通过 GitHub API 读取 `CQY118851/dsh-mobile` 最新 Release 的 `update.json` 与 APK（移动网络直连 github.com 不稳定时仍可用），失败再回退直连下载；比较 `versionCode` 后下载 APK，校验 SHA-256 并通过系统安装器安装（不卸载、不清数据）。
 - 系统提示词可编辑（写 cordis.patch.yml 的 personaPrefix 并自动备份）；配置导出/导入；会话模式、思考显示（展开思考 / 中文思考）。
 - 设备能力：内嵌无线 ADB（基于 adb 配对密钥，经 adb-cli.mjs，**优先使用**）、Shizuku 仅作可选回退、无障碍服务、Termux run-as、虚拟屏（VirtualScreenRunner）、局域网访问开关。
@@ -112,7 +112,7 @@ App 端固定读取最新 Release 里的两个资产：
 
 - 官方设置改为手机端两级页面（列表/详情）并保留插件设置分区；底部插件栏改为统一字号文档流自动换行，弹层样式隔离修复。
 - 新增 GitHub Releases 应用自更新（`AppUpdater.java`、`ApkFileProvider.java`、`REQUEST_INSTALL_PACKAGES`、`mobile_ui.js` 设置入口与自动检查）。
-- 「在文件夹显示」接入 Android 系统文件管理器：`DeviceBridge` `/open-folder`、`WorkspaceDocumentsProvider`、`engine-patches` 中 `dsh-native-command` 与 `dsh-host-open-in-app` 补丁。
+- 「在文件夹显示」接入 Android 文件管理：`DeviceBridge` `/open-folder`、`WorkspaceDocumentsProvider`（回退用）、`engine-patches` 中 `dsh-native-command` 与 `dsh-host-open-in-app` 补丁；私有工作区自动镜像到 App 外部目录后由荣耀文件管理打开。
 - 新增「ADB 桥」「Termux」原生设置页（`AdbTermuxActivity.kt`）及官方设置列表入口；可测试内嵌 ADB、查看连接状态、直接运行 Termux 命令。
 
 ## 更新记录（2026-12-27）

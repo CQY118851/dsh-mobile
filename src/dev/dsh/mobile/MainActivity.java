@@ -82,6 +82,9 @@ public class MainActivity extends Activity {
     static final String REPLY_CHANNEL_ID = "dsh_reply";
     static final int REPLY_NOTIFICATION_ID = 7302;
     static final int REQ_RUNTIME_PERMS = 1005;
+    static final ExecutorService mirrorExecutor = Executors.newSingleThreadExecutor();
+    static final long MIRROR_MAX_BYTES = 200L * 1024 * 1024;
+    static final int MIRROR_MAX_FILES = 1500;
     static final String DESKTOP_USER_AGENT = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
     volatile boolean resumed = false;
     volatile String accountCodeCache = null;
@@ -2109,39 +2112,62 @@ public class MainActivity extends Activity {
         } catch (Throwable t) { return null; }
     }
 
-    /** Open a workspace/shared-storage folder in the phone's foreground file manager. */
-    String openFolderUi(File folder, boolean inHome, File home) {
-        if (!inHome) {
-            try {
-                String p = folder.getCanonicalPath();
-                if (p.startsWith("/storage/emulated/0")) p = "/sdcard" + p.substring("/storage/emulated/0".length());
-                Intent hi = new Intent(Intent.ACTION_VIEW);
-                hi.setComponent(new ComponentName("com.hihonor.filemanager", "com.hihonor.honorcloud.view.activity.category.StorageActivity"));
-                hi.setType("filemanager.dir/*");
-                hi.putExtra("curr_dir", p);
-                hi.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-                startActivity(hi);
-                dlog("openFolder honor " + p);
-                return bridgeOk("honor-filemanager");
-            } catch (Throwable t) { dlog("openFolder honor failed: " + t); }
-            try {
-                String p = folder.getCanonicalPath();
-                String rel = p.startsWith("/storage/emulated/0") ? p.substring("/storage/emulated/0".length()) : p;
-                if (rel.startsWith("/")) rel = rel.substring(1);
-                String docId = "primary:" + rel;
-                Uri uri = Uri.parse("content://com.android.externalstorage.documents/document/" + Uri.encode(docId));
-                Intent di = new Intent(Intent.ACTION_VIEW);
-                di.setDataAndType(uri, DocumentsContract.Document.MIME_TYPE_DIR);
-                di.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
-                di.setPackage("com.android.documentsui");
-                startActivity(di);
-                dlog("openFolder documentsui " + uri);
-                return bridgeOk("documentsui");
-            } catch (Throwable t) {
-                dlog("openFolder documentsui failed: " + t);
-                return bridgeError("no file manager: " + t);
-            }
+    String workspaceRelativePath(File item, File home) {
+        try {
+            String h = home.getCanonicalPath();
+            String p = item.getCanonicalPath();
+            if (p.equals(h)) return "";
+            if (!p.startsWith(h + File.separator)) return null;
+            return p.substring(h.length() + 1).replace(File.separatorChar, '/');
+        } catch (Throwable t) { return null; }
+    }
+
+    File workspaceMirrorRoot() {
+        File ext = null;
+        try { ext = getExternalFilesDir(null); } catch (Throwable t) {}
+        if (ext == null) ext = new File("/storage/emulated/0/Android/data/dev.dsh.mobile/files");
+        return new File(ext, "workspace-mirror");
+    }
+
+    boolean launchHonorFolder(File folder) {
+        try {
+            String p = folder.getCanonicalPath();
+            if (p.startsWith("/storage/emulated/0")) p = "/sdcard" + p.substring("/storage/emulated/0".length());
+            Intent hi = new Intent(Intent.ACTION_VIEW);
+            hi.setComponent(new ComponentName("com.hihonor.filemanager", "com.hihonor.honorcloud.view.activity.category.StorageActivity"));
+            hi.setType("filemanager.dir/*");
+            hi.putExtra("curr_dir", p);
+            hi.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TASK);
+            startActivity(hi);
+            dlog("openFolder honor " + p);
+            return true;
+        } catch (Throwable t) {
+            dlog("openFolder honor failed: " + t);
+            return false;
         }
+    }
+
+    String openExternalFolderDocumentsUi(File folder) {
+        try {
+            String p = folder.getCanonicalPath();
+            String rel = p.startsWith("/storage/emulated/0") ? p.substring("/storage/emulated/0".length()) : p;
+            if (rel.startsWith("/")) rel = rel.substring(1);
+            String docId = "primary:" + rel;
+            Uri uri = Uri.parse("content://com.android.externalstorage.documents/document/" + Uri.encode(docId));
+            Intent di = new Intent(Intent.ACTION_VIEW);
+            di.setDataAndType(uri, DocumentsContract.Document.MIME_TYPE_DIR);
+            di.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
+            di.setPackage("com.android.documentsui");
+            startActivity(di);
+            dlog("openFolder documentsui " + uri);
+            return bridgeOk("documentsui");
+        } catch (Throwable t) {
+            dlog("openFolder documentsui failed: " + t);
+            return bridgeError("no file manager: " + t);
+        }
+    }
+
+    String openWorkspaceFolderDocumentsUi(File folder, File home) {
         try {
             String docId = workspaceDocId(folder, home);
             if (docId == null) return bridgeError("not in workspace");
@@ -2153,6 +2179,136 @@ public class MainActivity extends Activity {
             startActivity(di);
             dlog("openFolder workspace " + uri);
             return bridgeOk("documentsui-workspace");
+        } catch (Throwable t) {
+            dlog("openFolder workspace failed: " + t);
+            return bridgeError("cannot open workspace folder: " + t);
+        }
+    }
+
+    void deleteMirrorTree(File f) {
+        if (f == null || !f.exists()) return;
+        if (f.isDirectory()) {
+            File[] kids = f.listFiles();
+            if (kids != null) for (File k : kids) deleteMirrorTree(k);
+        }
+        try { f.delete(); } catch (Throwable t) {}
+    }
+
+    void copyFileToMirror(File src, File dst) throws Exception {
+        File parent = dst.getParentFile();
+        if (parent != null && !parent.exists() && !parent.mkdirs()) throw new Exception("mkdirs failed: " + parent);
+        if (dst.exists() && dst.length() == src.length() && dst.lastModified() >= src.lastModified()) return;
+        if (dst.exists()) dst.delete();
+        InputStream in = new FileInputStream(src);
+        OutputStream out = new FileOutputStream(dst);
+        try {
+            byte[] buf = new byte[8192];
+            int n;
+            while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
+        } finally {
+            try { in.close(); } catch (Throwable t) {}
+            try { out.close(); } catch (Throwable t) {}
+        }
+        dst.setLastModified(src.lastModified());
+    }
+
+    void syncMirrorTree(File src, File dst, int depth, long[] counters, boolean[] truncated) throws Exception {
+        if (truncated[0]) return;
+        if (depth > 12) { truncated[0] = true; return; }
+        if (!dst.exists() && !dst.mkdirs()) throw new Exception("mkdirs failed: " + dst);
+        File[] children = src.listFiles();
+        if (children == null) return;
+        for (File child : children) {
+            if (truncated[0]) return;
+            String name = child.getName();
+            if (".git".equals(name) || "node_modules".equals(name) || ".pnpm-store".equals(name) || ".cache".equals(name)) continue;
+            try { if (Files.isSymbolicLink(child.toPath())) continue; } catch (Throwable t) {}
+            File dest = new File(dst, name);
+            if (child.isDirectory()) {
+                syncMirrorTree(child, dest, depth + 1, counters, truncated);
+            } else if (child.isFile()) {
+                long len = child.length();
+                if (counters[0] >= MIRROR_MAX_FILES || counters[1] + len > MIRROR_MAX_BYTES) {
+                    truncated[0] = true;
+                    return;
+                }
+                copyFileToMirror(child, dest);
+                counters[0] += 1;
+                counters[1] += len;
+            }
+        }
+    }
+
+    void mirrorAndOpenWorkspaceFolder(final File sourceFolder, final File mirrorFolder, final File home) {
+        Toast.makeText(this, "正在同步工作区到文件管理…", Toast.LENGTH_SHORT).show();
+        mirrorExecutor.execute(new Runnable() {
+            @Override public void run() {
+                final boolean[] ok = new boolean[1];
+                final boolean[] truncated = new boolean[1];
+                try {
+                    deleteMirrorTree(mirrorFolder);
+                    long[] counters = new long[2];
+                    syncMirrorTree(sourceFolder, mirrorFolder, 0, counters, truncated);
+                    ok[0] = true;
+                } catch (Throwable t) {
+                    dlog("mirror folder failed: " + t);
+                }
+                runOnUiThread(new Runnable() {
+                    @Override public void run() {
+                        if (ok[0] && launchHonorFolder(mirrorFolder)) {
+                            if (truncated[0]) Toast.makeText(MainActivity.this, "已用文件管理打开（工作区文件较多，仅同步了部分）", Toast.LENGTH_LONG).show();
+                        } else {
+                            String fallback = openWorkspaceFolderDocumentsUi(sourceFolder, home);
+                            dlog("mirror fallback: " + fallback);
+                            Toast.makeText(MainActivity.this, "无法用文件管理打开，已改用系统文件选择器", Toast.LENGTH_LONG).show();
+                        }
+                    }
+                });
+            }
+        });
+    }
+
+    String revealWorkspaceFile(final File file, final File home) {
+        try {
+            String rel = workspaceRelativePath(file, home);
+            if (rel == null || rel.isEmpty()) return bridgeError("not in workspace");
+            final File mirrorFile = new File(workspaceMirrorRoot(), rel);
+            final File mirrorParent = mirrorFile.getParentFile();
+            Toast.makeText(this, "正在同步文件到文件管理…", Toast.LENGTH_SHORT).show();
+            mirrorExecutor.execute(new Runnable() {
+                @Override public void run() {
+                    final boolean[] ok = new boolean[1];
+                    try { copyFileToMirror(file, mirrorFile); ok[0] = true; }
+                    catch (Throwable t) { dlog("mirror file failed: " + t); }
+                    runOnUiThread(new Runnable() {
+                        @Override public void run() {
+                            if (ok[0] && launchHonorFolder(mirrorParent)) return;
+                            String fallback = openWorkspaceFolderDocumentsUi(file.getParentFile(), home);
+                            dlog("mirror file fallback: " + fallback);
+                            Toast.makeText(MainActivity.this, "无法用文件管理打开，已改用系统文件选择器", Toast.LENGTH_LONG).show();
+                        }
+                    });
+                }
+            });
+            return bridgeOk("honor-filemanager-mirror");
+        } catch (Throwable t) {
+            dlog("revealWorkspaceFile failed: " + t);
+            return bridgeError(String.valueOf(t));
+        }
+    }
+
+    /** Open a workspace/shared-storage folder in the phone's foreground file manager. */
+    String openFolderUi(File folder, boolean inHome, File home) {
+        if (!inHome) {
+            if (launchHonorFolder(folder)) return bridgeOk("honor-filemanager");
+            return openExternalFolderDocumentsUi(folder);
+        }
+        try {
+            String rel = workspaceRelativePath(folder, home);
+            if (rel == null) return bridgeError("not in workspace");
+            File mirror = rel.isEmpty() ? workspaceMirrorRoot() : new File(workspaceMirrorRoot(), rel);
+            mirrorAndOpenWorkspaceFolder(folder, mirror, home);
+            return bridgeOk("honor-filemanager-mirror");
         } catch (Throwable t) {
             dlog("openFolder workspace failed: " + t);
             return bridgeError("cannot open workspace folder: " + t);
@@ -2206,6 +2362,7 @@ public class MainActivity extends Activity {
             if (!inHome && !inStorage) return bridgeError("path outside workspace and shared storage");
             if (!file.exists()) return bridgeError("not found");
             if (wantFolder || file.isDirectory()) {
+                if (wantFolder && !file.isDirectory() && inHome) return revealWorkspaceFile(file, home);
                 File folder = file.isDirectory() ? file : file.getParentFile();
                 if (folder == null || !folder.exists()) return bridgeError("folder not found");
                 return openFolderUi(folder, inHome, home);
