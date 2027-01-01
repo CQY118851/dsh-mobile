@@ -16,6 +16,7 @@ class SettingsActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        Ui.applyTheme(this)
         current = this
         val root = FrameLayout(this)
         Ui.systemBars(this, root)
@@ -24,7 +25,7 @@ class SettingsActivity : Activity() {
         setContentView(root)
         val card = LinearLayout(this)
         card.orientation = LinearLayout.VERTICAL
-        card.background = Ui.round(0xFFFFFFFF.toInt(), Ui.dp(this, 22).toFloat(), Ui.dp(this, 1).toFloat(), 0xFFE8EAED.toInt())
+        card.background = Ui.round(Ui.CARD, Ui.dp(this, 22).toFloat(), Ui.dp(this, 1).toFloat(), Ui.CARD_STROKE)
         val clp = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
         clp.topMargin = Ui.dp(this, 8)
         body.addView(card, clp)
@@ -41,7 +42,7 @@ class SettingsActivity : Activity() {
     private fun addRow(card: LinearLayout, iconRes: Int, label: String, key: String) {
         if (card.childCount > 0) {
             val div = View(this)
-            div.setBackgroundColor(0xFFF1F2F4.toInt())
+            div.setBackgroundColor(Ui.DIVIDER)
             val dlp = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, Ui.dp(this, 1))
             dlp.leftMargin = Ui.dp(this, 52)
             card.addView(div, dlp)
@@ -59,14 +60,14 @@ class SettingsActivity : Activity() {
         val tv = TextView(this)
         tv.text = label
         tv.textSize = 16f
-        tv.setTextColor(0xFF111111.toInt())
+        tv.setTextColor(Ui.TEXT)
         val tlp = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
         tlp.leftMargin = Ui.dp(this, 15)
         row.addView(tv, tlp)
         val ar = TextView(this)
         ar.text = "›"
         ar.textSize = 22f
-        ar.setTextColor(0xFFB4B4B4.toInt())
+        ar.setTextColor(Ui.CHEVRON_ROW)
         row.addView(ar)
         card.addView(row)
     }

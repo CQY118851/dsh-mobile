@@ -66,7 +66,9 @@ Android 10+ 的 W^X 限制不允许 App 执行私有数据目录（`files/`）�
 - 底部插件栏：注入 CSS 把对话输入框下方的插件统计（轮次、Token、费用、上下文占用等）排成**连续文档流**：字号统一、按顺序挨个排、排不下自动换行；统计/费用/上下文点击弹层保留原功能。
 - 文件夹显示：官方「在文件夹显示 / 显示文件位置」在 Android 上通过引擎权限补丁（`dsh-native-command`、`dsh-host-open-in-app`）转发到 App 设备桥 `/open-folder`，前台用手机自带「文件管理」（荣耀文件管理器）打开；公共目录直达真实路径，App 私有工作区按需同步镜像到 `Android/data/dev.dsh.mobile/files/workspace-mirror/` 后用文件管理打开（跳过 `.git`、`node_modules` 等依赖目录，单次最多 1500 个文件 / 200MB；仅镜像查看，文件管理里的修改不会回写工作区），文件管理器不可用或镜像失败时才回退系统文件选择器。不占后台虚拟屏、不消耗模型 Token。
 - 软件更新：官方设置列表底部新增「软件更新」入口（也可在每次启动后每 24 小时静默检查一次）。优先通过 GitHub API 读取 `CQY118851/dsh-mobile` 最新 Release 的 `update.json` 与 APK（移动网络直连 github.com 不稳定时仍可用）；确认更新后立即转入**后台下载**，进度显示在 Android 通知栏，可继续使用应用。下载源支持 `update.json` 的 `mirrors` 数组、内建 `gh-proxy.com` / `gh-proxy.org` 镜像前缀和 GitHub API 资产地址，15 秒内不足 300KB 会自动切换下一线路；下载完校验 SHA-256，完成后通知栏弹出「已下载完成」，点击通知调起系统安装器安装（不卸载、不清数据）。
-- 操作提醒：当助手发出的提问/确认卡片（`data-question-key`）仍在等待回答且 App 不在前台（切屏/锁屏/息屏）时，通过高优先级 Android 通知「需要你操作」弹出提醒；点击通知回到 App，问题被回答或卡片消失后自动取消通知。
+- 回复与操作提醒（2027-01-02 起）：助手每轮回复完成后，只要该回复不在当前前台查看的对话中，就通过高优先级 Android 通知「对话回复提醒」弹出提醒；提问/确认/审批卡片出现时立即走「需要你操作」通知（当前前台对话内也不会漏）。通知标题带对话名，点击通知回到 App 并自动切换到对应对话、滚动定位到该条回复或问题卡片；离开对话或问题被回答后自动取消通知。Honor MagicOS 默认把新通知类别的「横幅通知」关掉，需要在系统「通知管理 → DSH Mobile → 对话回复提醒 / 需要操作提醒 → 提醒方式」里手动勾选「横幅通知」，否则只会进通知中心和锁屏。
+- 深色模式（2027-01-02 起）：原生界面跟随系统深浅色切换（状态栏、设置页、ADB/Termux 页、后台屏小窗与接管页）；Web UI 注入跟随系统的主题与配色，关闭硬编码的浅色强制。
+- 启动优化（2027-01-02 起）：修复 `--patch` 参数顺序（必须在 `--profile web` 之后、`--no-open` 之前），首屏加载时延迟启动非必需 MCP 服务，`视频模式`与语音输入等 bundle 按需加载，平板实测引擎启动后页面与 MCP 在约 6 秒内就绪。
 - 系统提示词可编辑（写 cordis.patch.yml 的 personaPrefix 并自动备份）；配置导出/导入；会话模式、思考显示（展开思考 / 中文思考）。
 - 设备能力：内嵌无线 ADB（基于 adb 配对密钥，经 adb-cli.mjs，**优先使用**）、Shizuku 仅作可选回退、无障碍服务、Termux run-as、虚拟屏（VirtualScreenRunner）、局域网访问开关。
 - 终端工具链：App 内 `bash` / `git` / `less` 可直接使用（`git init/commit/clone https` 已验证）；git 全局身份、HTTPS CA、credential.helper=store 已配置，可读写 GitHub 仓库。
@@ -97,21 +99,30 @@ App 端固定读取最新 Release 里的两个资产：
 
 ```json
 {
-  "versionCode": 8,
-  "versionName": "1.0.7",
+  "versionCode": 10,
+  "versionName": "1.0.8",
   "asset": "DSH-Mobile.apk",
   "sha256": "<64 位小写 SHA-256>",
   "notes": "更新说明",
   "mirrors": [
-    "https://gh-proxy.com/https://github.com/CQY118851/dsh-mobile/releases/download/v1.0.7/DSH-Mobile.apk"
+    "https://gh-proxy.com/https://github.com/CQY118851/dsh-mobile/releases/download/v1.0.8/DSH-Mobile.apk"
   ]
 }
 ```
 
-- `DSH-Mobile.apk`：`AndroidManifest.xml` 的 `versionCode` 必须等于 `update.json` 的 `versionCode`（当前版本为 `8` / `1.0.7`）。
+- `DSH-Mobile.apk`：`AndroidManifest.xml` 的 `versionCode` 必须等于 `update.json` 的 `versionCode`（当前版本为 `10` / `1.0.8`）。
 - `mirrors` 可选，最多 6 个 HTTPS 地址；不提供时 App 会自动拼 `gh-proxy.com`、`gh-proxy.org` 镜像地址并保留 GitHub API 资产地址作为回退。
 
-发布步骤：构建 `build/app-signed.apk` → 复制为 `DSH-Mobile.apk` 并计算 `sha256sum` → 写入 `update.json`（可加 `mirrors`）→ 在 GitHub 创建 Release（tag 例如 `v1.0.7`，Assets 上传这两个文件）→ 手机/平板打开「设置 → 软件更新」检查并安装。首次安装需要允许 DSH Mobile「安装未知应用」。更新安装通过自定义 `ApkFileProvider`（`dev.dsh.mobile.apk`）授予系统安装器临时读取权限，无需外部存储权限，也不会清空 App 数据。
+发布步骤：构建 `build/app-signed.apk` → 复制为 `DSH-Mobile.apk` 并计算 `sha256sum` → 写入 `update.json`（可加 `mirrors`）→ 在 GitHub 创建 Release（tag 例如 `v1.0.8`，Assets 上传这两个文件）→ 手机/平板打开「设置 → 软件更新」检查并安装。首次安装需要允许 DSH Mobile「安装未知应用」。更新安装通过自定义 `ApkFileProvider`（`dev.dsh.mobile.apk`）授予系统安装器临时读取权限，无需外部存储权限，也不会清空 App 数据。
+
+## 更新记录（2027-01-02）
+
+- 跟随系统深浅色：原生页面/后台屏小窗与接管页、Web UI 注入样式改为深浅色自适应；新增 `values-night/styles.xml`、原生调色板 `Ui.kt` 深浅色。
+- 通知重构：回复/操作通知按对话独立编号，标题带对话名；每轮回复和待回答卡片都触发，仅当前前台对话内不弹回复提醒；点击通知切换对话并定位到消息/问题；通知渠道升级为 `v3`，并在升级时清理旧版重复渠道。MagicOS 需在系统通知类别里打开「横幅通知」才会横幅弹出（README 已记录）。
+- 修复应用启动慢：修正引擎 `--patch` 参数顺序；页面先加载，非必需 MCP 与「视频模式」/语音输入 bundle 按需加载；平板实测约 6 秒就绪。
+- 新增「视频模式」插件与本地 ffmpeg/ffprobe 打包（支持抖音/B 站/YouTube 解析、旁白转写），语音输入接入 DeepSeek/SenseVoice；设置中新增相关插件设置入口。
+- 应用更新补充：`update.json` 获取增加 gh-proxy 镜像回退，保持后台下载 + 通知安装流程。
+- 增设「系统跟随」深色/浅色修复与「在文件夹显示」荣耀文件管理直开（工作区镜像）在 `1.0.7` 之后正式随 `1.0.8` 发布。
 
 ## 更新记录（2026-12-31）
 

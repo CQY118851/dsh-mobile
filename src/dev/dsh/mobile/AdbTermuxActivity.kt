@@ -25,6 +25,7 @@ class AdbTermuxActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        Ui.applyTheme(this)
         pageKey = intent?.getStringExtra("page") ?: "adb"
         val root = FrameLayout(this)
         root.setBackgroundColor(Ui.BG)

@@ -95,11 +95,11 @@
         var b=document.createElement('button');
         b.type='button';
         b.setAttribute('data-dshm-settings-back','1');
-        b.style.cssText='display:flex;align-items:center;gap:2px;height:40px;padding:0 8px;border:none;background:none;color:#1f2328;font-size:16px;font-weight:500;font-family:inherit;cursor:pointer;-webkit-tap-highlight-color:transparent;';
+        b.style.cssText='display:flex;align-items:center;gap:2px;height:40px;padding:0 8px;border:none;background:none;color:var(--dsw-alias-label-primary,#1f2328);font-size:16px;font-weight:500;font-family:inherit;cursor:pointer;-webkit-tap-highlight-color:transparent;';
         b.innerHTML='<span style="font-size:24px;line-height:1;margin-top:-2px">\u2039</span><span>\u8fd4\u56de</span>';
         var t=document.createElement('span');
         t.setAttribute('data-dshm-settings-title','1');
-        t.style.cssText='font-size:16px;font-weight:500;color:#1f2328;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:58vw;';
+        t.style.cssText='font-size:16px;font-weight:500;color:var(--dsw-alias-label-primary,#1f2328);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:58vw;';
         bar.appendChild(b);
         bar.appendChild(t);
         bar.addEventListener('click',function(e){

@@ -36,13 +36,14 @@ import java.util.concurrent.Executors;
  * and turns taps/swipes/keys/text into `input -d <id>` commands through the DeviceBridge.
  */
 public class VscreenMirrorActivity extends Activity {
-    static final int C_BG = 0xFFFFFFFF;
-    static final int C_SURFACE = 0xFFF7F8FA;
-    static final int C_BORDER = 0xFFE8EAED;
-    static final int C_TEXT = 0xFF1F2328;
-    static final int C_MUTED = 0xFF8A8F98;
-    static final int C_BLUE = 0xFF4D6BFE;
-    static final int C_PILL = 0xFFF2F3F5;
+    int C_BG = 0xFFFFFFFF;
+    int C_SURFACE = 0xFFF7F8FA;
+    int C_BORDER = 0xFFE8EAED;
+    int C_TEXT = 0xFF1F2328;
+    int C_MUTED = 0xFF8A8F98;
+    int C_BLUE = 0xFF4D6BFE;
+    int C_PILL = 0xFFF2F3F5;
+    boolean night;
 
     ImageView image;
     TextView info;
@@ -87,6 +88,17 @@ public class VscreenMirrorActivity extends Activity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        night = (getResources().getConfiguration().uiMode & android.content.res.Configuration.UI_MODE_NIGHT_MASK)
+                == android.content.res.Configuration.UI_MODE_NIGHT_YES;
+        if (night) {
+            C_BG = 0xFF151517;
+            C_SURFACE = 0xFF111316;
+            C_BORDER = 0xFF343840;
+            C_TEXT = 0xFFE6E8EC;
+            C_MUTED = 0xFFA8AEB8;
+            C_BLUE = 0xFF8B9CFF;
+            C_PILL = 0xFF2A2D34;
+        }
         try {
             sessionId = getIntent() == null ? "" : getIntent().getStringExtra("sessionId");
             if (sessionId == null) sessionId = "";
@@ -113,9 +125,8 @@ public class VscreenMirrorActivity extends Activity {
                 getWindow().setStatusBarColor(C_BG);
                 getWindow().setNavigationBarColor(C_BG);
                 android.view.WindowInsetsController c = getWindow().getInsetsController();
-                if (c != null) c.setSystemBarsAppearance(
-                        android.view.WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS | android.view.WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS,
-                        android.view.WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS | android.view.WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS);
+                int lightBars = android.view.WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS | android.view.WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS;
+                if (c != null) c.setSystemBarsAppearance(night ? 0 : lightBars, lightBars);
             }
         } catch (Throwable t) {}
 

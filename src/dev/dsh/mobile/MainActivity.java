@@ -79,10 +79,12 @@ public class MainActivity extends Activity {
     static final int REQ_FILE = 1001;
     static final int REQ_CAMERA = 1002;
     static MainActivity current = null;
-    static final String REPLY_CHANNEL_ID = "dsh_reply";
+    static final String REPLY_CHANNEL_ID = "dsh_reply_v3";
     static final int REPLY_NOTIFICATION_ID = 7302;
-    static final String ACTION_CHANNEL_ID = "dsh_action";
+    static final String ACTION_CHANNEL_ID = "dsh_action_v3";
     static final int ACTION_NOTIFICATION_ID = 7303;
+    static final int NOTIFY_ID_BASE_REPLY = 200000;
+    static final int NOTIFY_ID_BASE_ACTION = 300000;
     static final int REQ_RUNTIME_PERMS = 1005;
     static final ExecutorService mirrorExecutor = Executors.newSingleThreadExecutor();
     static final long MIRROR_MAX_BYTES = 200L * 1024 * 1024;
@@ -92,7 +94,15 @@ public class MainActivity extends Activity {
     volatile String pendingActionKey = "";
     volatile String pendingActionTitle = "";
     volatile String pendingActionText = "";
+    volatile String pendingActionSession = "";
+    volatile String pendingActionAnchorType = "";
+    volatile String pendingActionAnchorKey = "";
     volatile String actionNotifiedKey = "";
+    volatile String pendingNotifySession = "";
+    volatile String pendingNotifyType = "";
+    volatile String pendingNotifyKey = "";
+    volatile boolean notifyDispatchScheduled = false;
+    volatile int notifyDispatchAttempts = 0;
     volatile String accountCodeCache = null;
     volatile long accountCodeFetchedAt = 0;
     volatile boolean accountCodeFetching = false;
@@ -155,6 +165,17 @@ public class MainActivity extends Activity {
         try { appendLine(new File(getExternalFilesDir(null), "webview-debug.log"), s); } catch (Throwable t) {}
     }
 
+    boolean isNightMode() {
+        try {
+            int mode = getResources().getConfiguration().uiMode & android.content.res.Configuration.UI_MODE_NIGHT_MASK;
+            return mode == android.content.res.Configuration.UI_MODE_NIGHT_YES;
+        } catch (Throwable t) { return false; }
+    }
+
+    int themeColor(int light, int dark) {
+        return isNightMode() ? dark : light;
+    }
+
     /** Small draggable DSH-style preview of the agent's background virtual display; tap to take over. */
     void setupBgPreview(FrameLayout root, float dens) {
         try {
@@ -164,9 +185,9 @@ public class MainActivity extends Activity {
             final LinearLayout panel = new LinearLayout(this);
             panel.setOrientation(LinearLayout.VERTICAL);
             android.graphics.drawable.GradientDrawable bg = new android.graphics.drawable.GradientDrawable();
-            bg.setColor(0xFFFFFFFF);
+            bg.setColor(themeColor(0xFFFFFFFF, 0xFF1F2228));
             bg.setCornerRadius(14 * dens);
-            bg.setStroke(Math.max(1, (int) dens), 0xFFE8EAED);
+            bg.setStroke(Math.max(1, (int) dens), themeColor(0xFFE8EAED, 0xFF343840));
             panel.setBackground(bg);
             panel.setElevation(4 * dens);
             panel.setPadding((int) (5 * dens), (int) (5 * dens), (int) (5 * dens), (int) (5 * dens));
@@ -187,7 +208,7 @@ public class MainActivity extends Activity {
             header.addView(logo, new LinearLayout.LayoutParams((int) (14 * dens), (int) (14 * dens)));
             TextView label = new TextView(this);
             label.setText("后台屏");
-            label.setTextColor(0xFF1F2328);
+            label.setTextColor(themeColor(0xFF1F2328, 0xFFE6E8EC));
             label.setTextSize(9);
             label.setTypeface(null, android.graphics.Typeface.BOLD);
             LinearLayout.LayoutParams lllp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
@@ -204,7 +225,7 @@ public class MainActivity extends Activity {
             ImageView iv = new ImageView(this);
             iv.setScaleType(ImageView.ScaleType.FIT_CENTER);
             android.graphics.drawable.GradientDrawable imgBg = new android.graphics.drawable.GradientDrawable();
-            imgBg.setColor(0xFFF7F8FA);
+            imgBg.setColor(themeColor(0xFFF7F8FA, 0xFF111316));
             imgBg.setCornerRadius(9 * dens);
             iv.setBackground(imgBg);
             iv.setClipToOutline(true);
@@ -395,6 +416,9 @@ public class MainActivity extends Activity {
         try { AppUpdater.onResume(this); } catch (Throwable t) {}
         cancelReplyNotification();
         cancelActionNotification();
+        cancelAllTargetNotifications();
+        actionNotifiedKey = pendingActionKey == null ? "" : pendingActionKey;
+        dispatchPendingNotificationTarget();
         try { if (getDisplay() != null) myDisplayId = getDisplay().getDisplayId(); } catch (Throwable t) {}
         scheduleLanCheck();
         startBgPreviewPolling();
@@ -405,6 +429,7 @@ public class MainActivity extends Activity {
         super.onNewIntent(intent);
         try { setIntent(intent); } catch (Throwable t) {}
         handleUpdaterIntent(intent);
+        handleNotificationIntent(intent);
     }
 
     void handleUpdaterIntent(Intent intent) {
@@ -419,6 +444,88 @@ public class MainActivity extends Activity {
                 }
             }, 350);
         } catch (Throwable t) {}
+    }
+
+    void handleNotificationIntent(Intent intent) {
+        if (intent == null) return;
+        try {
+            if (!intent.getBooleanExtra("dshm_notify_target", false)) return;
+            String sid = intent.getStringExtra("dshm_session_id");
+            String type = intent.getStringExtra("dshm_anchor_type");
+            String key = intent.getStringExtra("dshm_anchor_key");
+            pendingNotifySession = sid == null ? "" : sid;
+            pendingNotifyType = type == null ? "" : type;
+            pendingNotifyKey = key == null ? "" : key;
+            notifyDispatchAttempts = 0;
+            try {
+                intent.removeExtra("dshm_notify_target");
+                intent.removeExtra("dshm_session_id");
+                intent.removeExtra("dshm_anchor_type");
+                intent.removeExtra("dshm_anchor_key");
+            } catch (Throwable ignored) {}
+            dlog("notification target " + pendingNotifySession + " " + pendingNotifyType + " " + pendingNotifyKey);
+            dispatchPendingNotificationTarget();
+        } catch (Throwable t) { dlog("handleNotificationIntent failed: " + t); }
+    }
+
+    void dispatchPendingNotificationTarget() {
+        try {
+            if ((pendingNotifySession == null || pendingNotifySession.isEmpty())
+                    && (pendingNotifyKey == null || pendingNotifyKey.isEmpty())) return;
+            if (notifyDispatchScheduled) return;
+            notifyDispatchScheduled = true;
+            new Handler(Looper.getMainLooper()).postDelayed(new Runnable() {
+                @Override public void run() {
+                    notifyDispatchScheduled = false;
+                    if ((pendingNotifySession == null || pendingNotifySession.isEmpty())
+                            && (pendingNotifyKey == null || pendingNotifyKey.isEmpty())) return;
+                    if (web == null) {
+                        if (resumed) dispatchPendingNotificationTargetAfter(350);
+                        return;
+                    }
+                    if (notifyDispatchAttempts > 60) return;
+                    final String sid = pendingNotifySession == null ? "" : pendingNotifySession;
+                    final String type = pendingNotifyType == null ? "" : pendingNotifyType;
+                    final String key = pendingNotifyKey == null ? "" : pendingNotifyKey;
+                    notifyDispatchAttempts++;
+                    try {
+                        String js = "(function(){try{if(!window.__dshmJumpToTarget)return '0';window.__dshmJumpToTarget("
+                                + JSONObject.quote(sid) + "," + JSONObject.quote(type) + "," + JSONObject.quote(key)
+                                + ");return '1';}catch(e){return '0';}})()";
+                        web.evaluateJavascript(js, new ValueCallback<String>() {
+                            @Override public void onReceiveValue(String v) {
+                                if (v != null && v.contains("1")) {
+                                    if (sid.equals(pendingNotifySession == null ? "" : pendingNotifySession)
+                                            && key.equals(pendingNotifyKey == null ? "" : pendingNotifyKey)) {
+                                        pendingNotifySession = "";
+                                        pendingNotifyType = "";
+                                        pendingNotifyKey = "";
+                                        notifyDispatchAttempts = 0;
+                                    }
+                                } else {
+                                    dispatchPendingNotificationTargetAfter(400);
+                                }
+                            }
+                        });
+                    } catch (Throwable t) { dispatchPendingNotificationTargetAfter(400); }
+                }
+            }, 450);
+        } catch (Throwable t) {}
+    }
+
+    void dispatchPendingNotificationTargetAfter(final long delay) {
+        try {
+            notifyDispatchScheduled = true;
+            new Handler(Looper.getMainLooper()).postDelayed(new Runnable() {
+                @Override public void run() {
+                    notifyDispatchScheduled = false;
+                    if (pendingNotifySession != null && !pendingNotifySession.isEmpty()
+                            || pendingNotifyKey != null && !pendingNotifyKey.isEmpty()) {
+                        if (notifyDispatchAttempts <= 60) dispatchPendingNotificationTarget();
+                    }
+                }
+            }, Math.max(50, delay));
+        } catch (Throwable t) { notifyDispatchScheduled = false; }
     }
 
     @Override
@@ -453,6 +560,7 @@ public class MainActivity extends Activity {
         // The platform login page clears only its own cookies in showLoginPage().
 
         FrameLayout root = new FrameLayout(this);
+        root.setBackgroundColor(themeColor(0xFFFFFFFF, 0xFF151517));
         web = new WebView(this);
         WebSettings s = web.getSettings();
         s.setJavaScriptEnabled(true);
@@ -471,7 +579,7 @@ public class MainActivity extends Activity {
         } else {
             s.setUserAgentString(s.getUserAgentString() + " DSHMobile/1.0");
         }
-        web.setBackgroundColor(Color.WHITE);
+        web.setBackgroundColor(themeColor(0xFFFFFFFF, 0xFF151517));
         try {
             WebView.setWebContentsDebuggingEnabled((getApplicationInfo().flags & android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0);
         } catch (Throwable t) {}
@@ -487,14 +595,15 @@ public class MainActivity extends Activity {
                 injectAutoSidebar(view);
                 injectBalanceBadge(view);
                 injectSessionReporter(view);
-                injectReplyNotifier(view);
-                injectActionNotifier(view);
+                injectNotifyBridge(view);
                 injectQuoteSpacing(view);
                 injectMobileUi(view);
+                releaseDeferredPlugins(filesDir);
                 String h = url == null ? "" : url;
                 String lip = lanIp();
                 boolean enginePage = h.contains("127.0.0.1:" + PORT) || h.contains("localhost:" + PORT) || (lip != null && h.contains(lip + ":" + PORT));
                 if (enginePage) { refreshAccountCodeAsync(); checkAuthErrorAndReload(view); waitWebReadyAndHideShell(view, 0); if (pendingHomeCheck) { pendingHomeCheck = false; ensureHomePage(view); } }
+                dispatchPendingNotificationTarget();
             }
             @Override
             public void onReceivedHttpError(WebView view, WebResourceRequest request, android.webkit.WebResourceResponse errorResponse) {
@@ -631,14 +740,20 @@ public class MainActivity extends Activity {
         try {
             if (android.os.Build.VERSION.SDK_INT >= 30) {
                 android.view.WindowInsetsController c = getWindow().getInsetsController();
-                if (c != null) c.setSystemBarsAppearance(
-                        android.view.WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS | android.view.WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS,
-                        android.view.WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS | android.view.WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS);
+                if (c != null) {
+                    int light = android.view.WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS
+                            | android.view.WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS;
+                    c.setSystemBarsAppearance(isNightMode() ? 0 : light, light);
+                }
+            }
+            if (android.os.Build.VERSION.SDK_INT < 35) {
+                getWindow().setStatusBarColor(themeColor(0xFFFFFFFF, 0xFF151517));
+                getWindow().setNavigationBarColor(themeColor(0xFFFFFFFF, 0xFF151517));
             }
         } catch (Throwable t) {}
         setupBgPreview(root, dens);
         setContentView(root);
-        try { web.setBackgroundColor(0xFFFFFFFF); } catch (Throwable t) {}
+        try { web.setBackgroundColor(themeColor(0xFFFFFFFF, 0xFF151517)); } catch (Throwable t) {}
 
         try { web.addJavascriptInterface(new LoginBridge(), "DSHMobile"); } catch (Throwable t) { dlog("addJavascriptInterface failed: " + t); }
 
@@ -702,6 +817,7 @@ public class MainActivity extends Activity {
         }
         refreshAccountCodeAsync();
         handleUpdaterIntent(getIntent());
+        handleNotificationIntent(getIntent());
     }
 
     /** Local ADB is the primary shell channel; Shizuku is only an optional fallback (other devices may lack it). */
@@ -723,7 +839,7 @@ public class MainActivity extends Activity {
         try {
             float d = getResources().getDisplayMetrics().density;
             FrameLayout rootV = new FrameLayout(this);
-            rootV.setBackgroundColor(0xFFFFFFFF);
+            rootV.setBackgroundColor(themeColor(0xFFFFFFFF, 0xFF151517));
             rootV.setClickable(true);
             LinearLayout col = new LinearLayout(this);
             col.setOrientation(LinearLayout.VERTICAL);
@@ -734,7 +850,7 @@ public class MainActivity extends Activity {
             top.setPadding((int) (16 * d), (int) (14 * d), (int) (12 * d), (int) (6 * d));
             TextView ham = new TextView(this);
             ham.setText("≡");
-            ham.setTextColor(0xFF2B2F36);
+            ham.setTextColor(themeColor(0xFF2B2F36, 0xFFE6E8EC));
             ham.setTextSize(22);
             ham.setPadding((int) (4 * d), 0, (int) (4 * d), 0);
             top.addView(ham);
@@ -743,7 +859,7 @@ public class MainActivity extends Activity {
             for (int gi = 0; gi < glyphs.length; gi++) {
                 TextView g = new TextView(this);
                 g.setText(glyphs[gi]);
-                g.setTextColor(0xFF5B6270);
+                g.setTextColor(themeColor(0xFF5B6270, 0xFFA8AEB8));
                 g.setTextSize(gi == 1 ? 12 : 16);
                 g.setGravity(android.view.Gravity.CENTER);
                 int gsz = (int) (34 * d);
@@ -760,18 +876,18 @@ public class MainActivity extends Activity {
             brand.setGravity(android.view.Gravity.CENTER);
             TextView title = new TextView(this);
             title.setText("探索未至之境");
-            title.setTextColor(0xFF101216);
+            title.setTextColor(themeColor(0xFF101216, 0xFFF2F3F5));
             title.setTextSize(30);
             title.getPaint().setFakeBoldText(true);
             brand.addView(title);
             TextView badge = new TextView(this);
             badge.setText("预览版");
-            badge.setTextColor(0xFF4D6BFE);
+            badge.setTextColor(themeColor(0xFF4D6BFE, 0xFF8FA3FF));
             badge.setTextSize(11);
             badge.setPadding((int) (7 * d), (int) (2 * d), (int) (7 * d), (int) (2 * d));
             android.graphics.drawable.GradientDrawable bbg = new android.graphics.drawable.GradientDrawable();
             bbg.setCornerRadius(6 * d);
-            bbg.setColor(0xFFE9EDFF);
+            bbg.setColor(themeColor(0xFFE9EDFF, 0xFF232B4A));
             badge.setBackground(bbg);
             LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
             blp.leftMargin = (int) (8 * d);
@@ -784,18 +900,18 @@ public class MainActivity extends Activity {
             pick.setPadding((int) (2 * d), (int) (12 * d), 0, (int) (8 * d));
             TextView p1 = new TextView(this);
             p1.setText("home  ⌄");
-            p1.setTextColor(0xFF3A3F46);
+            p1.setTextColor(themeColor(0xFF3A3F46, 0xFFC9CDD4));
             p1.setTextSize(14);
             pick.addView(p1);
             TextView p2 = new TextView(this);
             String startModeLabel = currentModeLabel();
             p2.setText((startModeLabel.isEmpty() ? "标准模式" : startModeLabel) + "  ⌄");
-            p2.setTextColor(0xFF3A3F46);
+            p2.setTextColor(themeColor(0xFF3A3F46, 0xFFC9CDD4));
             p2.setTextSize(14);
             p2.setPadding((int) (10 * d), (int) (4 * d), (int) (10 * d), (int) (4 * d));
             android.graphics.drawable.GradientDrawable p2bg = new android.graphics.drawable.GradientDrawable();
             p2bg.setCornerRadius(10 * d);
-            p2bg.setColor(0xFFF4F5F8);
+            p2bg.setColor(themeColor(0xFFF4F5F8, 0xFF23262C));
             p2.setBackground(p2bg);
             LinearLayout.LayoutParams p2lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
             p2lp.leftMargin = (int) (10 * d);
@@ -805,14 +921,14 @@ public class MainActivity extends Activity {
             LinearLayout inBar = new LinearLayout(this);
             inBar.setOrientation(LinearLayout.VERTICAL);
             android.graphics.drawable.GradientDrawable ibg = new android.graphics.drawable.GradientDrawable();
-            ibg.setColor(0xFFFFFFFF);
+            ibg.setColor(themeColor(0xFFFFFFFF, 0xFF1F2228));
             ibg.setCornerRadius(22 * d);
-            ibg.setStroke((int) (1 * d), 0xFFE5E8EC);
+            ibg.setStroke((int) (1 * d), themeColor(0xFFE5E8EC, 0xFF343840));
             inBar.setBackground(ibg);
             inBar.setPadding((int) (16 * d), (int) (14 * d), (int) (14 * d), (int) (12 * d));
             TextView hint = new TextView(this);
             hint.setText("描述你想要构建的内容，/ 调用指令，@ 文件或对话");
-            hint.setTextColor(0xFFB0B5BD);
+            hint.setTextColor(themeColor(0xFFB0B5BD, 0xFF7D838D));
             hint.setTextSize(15);
             inBar.addView(hint);
             LinearLayout btnRow = new LinearLayout(this);
@@ -823,12 +939,12 @@ public class MainActivity extends Activity {
             inBar.addView(btnRow, brlp);
             TextView plus = new TextView(this);
             plus.setText("+");
-            plus.setTextColor(0xFF1F2328);
+            plus.setTextColor(themeColor(0xFF1F2328, 0xFFE6E8EC));
             plus.setTextSize(18);
             plus.setGravity(android.view.Gravity.CENTER);
             android.graphics.drawable.GradientDrawable pbg = new android.graphics.drawable.GradientDrawable();
             pbg.setShape(android.graphics.drawable.GradientDrawable.OVAL);
-            pbg.setColor(0xFFF0F1F4);
+            pbg.setColor(themeColor(0xFFF0F1F4, 0xFF2A2D34));
             plus.setBackground(pbg);
             int psz = (int) (30 * d);
             btnRow.addView(plus, new LinearLayout.LayoutParams(psz, psz));
@@ -1473,7 +1589,7 @@ public class MainActivity extends Activity {
         ps.setUserAgentString(DESKTOP_USER_AGENT);
         ps.setUseWideViewPort(true);
         ps.setLoadWithOverviewMode(true);
-        popup.setBackgroundColor(Color.WHITE);
+        popup.setBackgroundColor(themeColor(0xFFFFFFFF, 0xFF151517));
         popup.setWebViewClient(new WebViewClient() {
             @Override
             public boolean shouldOverrideUrlLoading(WebView v, WebResourceRequest req) {
@@ -1577,19 +1693,66 @@ public class MainActivity extends Activity {
         try {
             android.app.NotificationManager nm = (android.app.NotificationManager) getSystemService(android.content.Context.NOTIFICATION_SERVICE);
             if (nm == null) return;
+            for (String oldId : new String[]{"dsh_reply", "dsh_reply_v2", "dsh_action", "dsh_action_v2"}) {
+                try { nm.deleteNotificationChannel(oldId); } catch (Throwable ignored) {}
+            }
             if (nm.getNotificationChannel(REPLY_CHANNEL_ID) == null) {
                 android.app.NotificationChannel ch = new android.app.NotificationChannel(
                         REPLY_CHANNEL_ID, "对话回复提醒", android.app.NotificationManager.IMPORTANCE_HIGH);
-                ch.setDescription("应用不在前台时收到助手回复的提醒");
+                ch.setDescription("助手回复完成时的高优先级弹窗提醒");
+                ch.enableVibration(true);
+                ch.setLockscreenVisibility(android.app.Notification.VISIBILITY_PUBLIC);
                 nm.createNotificationChannel(ch);
             }
             if (nm.getNotificationChannel(ACTION_CHANNEL_ID) == null) {
                 android.app.NotificationChannel ch = new android.app.NotificationChannel(
                         ACTION_CHANNEL_ID, "需要操作提醒", android.app.NotificationManager.IMPORTANCE_HIGH);
                 ch.setDescription("助手等待你回答或处理问题时的高优先级提醒");
+                ch.enableVibration(true);
+                ch.setLockscreenVisibility(android.app.Notification.VISIBILITY_PUBLIC);
                 nm.createNotificationChannel(ch);
             }
+            try {
+                android.app.NotificationChannel r = nm.getNotificationChannel(REPLY_CHANNEL_ID);
+                android.app.NotificationChannel a = nm.getNotificationChannel(ACTION_CHANNEL_ID);
+                dlog("notify channels reply=" + (r == null ? -1 : r.getImportance()) + " action=" + (a == null ? -1 : a.getImportance()));
+            } catch (Throwable t) {}
         } catch (Throwable t) { dlog("create reply channel failed: " + t); }
+    }
+
+    int notificationId(boolean action, String sessionId) {
+        String s = sessionId == null ? "" : sessionId;
+        int h = (s.hashCode() & 0x7fffffff) % 90000;
+        return (action ? NOTIFY_ID_BASE_ACTION : NOTIFY_ID_BASE_REPLY) + h;
+    }
+
+    void cancelNotificationId(int id) {
+        try {
+            android.app.NotificationManager nm = (android.app.NotificationManager) getSystemService(android.content.Context.NOTIFICATION_SERVICE);
+            if (nm != null) nm.cancel(id);
+        } catch (Throwable t) {}
+    }
+
+    void cancelAllTargetNotifications() {
+        cancelReplyNotification();
+        cancelActionNotification();
+        try {
+            android.app.NotificationManager nm = (android.app.NotificationManager) getSystemService(android.content.Context.NOTIFICATION_SERVICE);
+            if (nm == null) return;
+            for (android.service.notification.StatusBarNotification sbn : nm.getActiveNotifications()) {
+                int id = sbn.getId();
+                if ((id >= NOTIFY_ID_BASE_REPLY && id < NOTIFY_ID_BASE_REPLY + 100000)
+                        || (id >= NOTIFY_ID_BASE_ACTION && id < NOTIFY_ID_BASE_ACTION + 100000)) {
+                    nm.cancel(id);
+                }
+            }
+        } catch (Throwable t) {}
+    }
+
+    void cancelSessionNotifications(String sessionId) {
+        if (sessionId == null || sessionId.isEmpty()) return;
+        cancelNotificationId(notificationId(false, sessionId));
+        cancelNotificationId(notificationId(true, sessionId));
     }
 
     void cancelReplyNotification() {
@@ -1606,29 +1769,60 @@ public class MainActivity extends Activity {
         } catch (Throwable t) {}
     }
 
-    void showActionNotification(String title, String text) {
+    Intent notificationIntent(String sessionId, String anchorType, String anchorKey) {
+        Intent intent = new Intent(this, MainActivity.class)
+                .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+        String s = sessionId == null ? "" : sessionId;
+        String t = anchorType == null ? "" : anchorType;
+        String k = anchorKey == null ? "" : anchorKey;
+        if (!s.isEmpty() || !k.isEmpty()) {
+            intent.putExtra("dshm_notify_target", true);
+            intent.putExtra("dshm_session_id", s);
+            intent.putExtra("dshm_anchor_type", t);
+            intent.putExtra("dshm_anchor_key", k);
+        }
+        return intent;
+    }
+
+    String displayConvoTitle(String title) {
+        String t = title == null ? "" : title.trim();
+        if (t.length() > 42) t = t.substring(0, 42) + "…";
+        return t.isEmpty() ? "DSH Mobile" : t;
+    }
+
+    void showActionNotification(String sessionId, String title, String text, String anchorType, String anchorKey) {
         try {
-            String t = title == null ? "" : title.trim();
-            if (t.isEmpty()) t = "需要你操作";
-            if (t.length() > 80) t = t.substring(0, 80) + "…";
+            String sid = sessionId == null ? "" : sessionId;
+            String t = "「" + displayConvoTitle(title) + "」需要你操作";
             String body = text == null ? "" : text.trim();
             if (body.isEmpty()) body = "请回到 DSH 查看需要你处理的问题";
-            if (body.length() > 1600) body = body.substring(0, 1600) + "…";
+            if (body.length() > 1500) body = body.substring(0, 1500) + "…";
+            int id = notificationId(true, sid);
+            Intent intent = notificationIntent(sid, anchorType, anchorKey);
+            android.app.PendingIntent pi = android.app.PendingIntent.getActivity(this, id, intent,
+                    android.app.PendingIntent.FLAG_UPDATE_CURRENT | android.app.PendingIntent.FLAG_IMMUTABLE);
             android.app.Notification.Builder b = new android.app.Notification.Builder(this, ACTION_CHANNEL_ID);
             b.setSmallIcon(android.R.drawable.stat_notify_chat)
-                    .setColor(0xFF4D6BFE)
+                    .setColor(themeColor(0xFF4D6BFE, 0xFF8B9CFF))
                     .setContentTitle(t)
                     .setContentText(body)
                     .setStyle(new android.app.Notification.BigTextStyle().bigText(body))
-                    .setSubText("需要操作")
+                    .setSubText("需要你操作 · 点击回到原对话")
                     .setAutoCancel(true)
                     .setCategory(android.app.Notification.CATEGORY_REMINDER)
-                    .setPriority(android.app.Notification.PRIORITY_HIGH)
-                    .setContentIntent(android.app.PendingIntent.getActivity(this, 1,
-                            new Intent(this, MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP),
-                            android.app.PendingIntent.FLAG_UPDATE_CURRENT | android.app.PendingIntent.FLAG_IMMUTABLE));
+                    .setPriority(android.app.Notification.PRIORITY_MAX)
+                    .setVisibility(android.app.Notification.VISIBILITY_PUBLIC)
+                    .setWhen(System.currentTimeMillis())
+                    .setShowWhen(true)
+                    .setOnlyAlertOnce(false)
+                    .setContentIntent(pi);
+            try {
+                b.setSound(android.provider.Settings.System.DEFAULT_NOTIFICATION_URI);
+                b.setVibrate(new long[]{0, 250, 150, 250});
+            } catch (Throwable ignored) {}
             android.app.NotificationManager nm = (android.app.NotificationManager) getSystemService(android.content.Context.NOTIFICATION_SERVICE);
-            if (nm != null) nm.notify(ACTION_NOTIFICATION_ID, b.build());
+            if (nm != null) nm.notify(id, b.build());
+            dlog("action notify id=" + id + " sid=" + sid);
         } catch (Throwable t) { dlog("action notification failed: " + t); }
     }
 
@@ -1636,57 +1830,92 @@ public class MainActivity extends Activity {
         try {
             String k = pendingActionKey == null ? "" : pendingActionKey;
             if (k.isEmpty() || k.equals(actionNotifiedKey)) return;
-            showActionNotification(pendingActionTitle, pendingActionText);
+            if (isSessionForeground(pendingActionSession)) return;
+            showActionNotification(pendingActionSession, pendingActionTitle, pendingActionText,
+                    pendingActionAnchorType, pendingActionAnchorKey);
             actionNotifiedKey = k;
         } catch (Throwable t) {}
     }
 
-    void updatePendingAction(final String key, final String title, final String text) {
+    boolean isSessionForeground(String sessionId) {
+        String s = sessionId == null ? "" : sessionId;
+        if (!resumed) return false;
+        if (activeSessionId == null || activeSessionId.isEmpty()) return s.isEmpty();
+        return activeSessionId.equals(s);
+    }
+
+    void updatePendingAction(final String sessionId, final String key, final String title, final String text,
+                             final String anchorType, final String anchorKey) {
         runOnUiThread(new Runnable() {
             @Override public void run() {
                 try {
+                    String s = sessionId == null ? "" : sessionId.trim();
                     String k = key == null ? "" : key.trim();
                     if (k.isEmpty()) {
+                        String oldSid = pendingActionSession == null ? "" : pendingActionSession;
+                        if (!s.isEmpty() && !s.equals(oldSid)) return;
                         pendingActionKey = "";
                         pendingActionTitle = "";
                         pendingActionText = "";
+                        pendingActionSession = "";
+                        pendingActionAnchorType = "";
+                        pendingActionAnchorKey = "";
                         actionNotifiedKey = "";
+                        if (!oldSid.isEmpty()) cancelNotificationId(notificationId(true, oldSid));
                         cancelActionNotification();
                         return;
                     }
-                    if (!k.equals(pendingActionKey)) actionNotifiedKey = "";
+                    if (!s.equals(pendingActionSession) || !k.equals(pendingActionKey)) {
+                        if (pendingActionSession != null && !pendingActionSession.isEmpty() && !s.equals(pendingActionSession)) {
+                            cancelNotificationId(notificationId(true, pendingActionSession));
+                        }
+                        actionNotifiedKey = "";
+                    }
+                    pendingActionSession = s;
                     pendingActionKey = k;
                     pendingActionTitle = title == null ? "" : title;
                     pendingActionText = text == null ? "" : text;
+                    pendingActionAnchorType = anchorType == null ? "" : anchorType;
+                    pendingActionAnchorKey = anchorKey == null ? "" : anchorKey;
                     notifyPendingActionIfNeeded();
                 } catch (Throwable t) {}
             }
         });
     }
 
-    void showReplyNotification(String title, String text) {
+    void showReplyNotification(String sessionId, String title, String text, String anchorKey) {
         try {
-            String t = title == null ? "" : title.trim();
-            if (t.isEmpty()) t = "DSH Mobile";
-            if (t.length() > 80) t = t.substring(0, 80) + "…";
+            String sid = sessionId == null ? "" : sessionId;
+            String t = "「" + displayConvoTitle(title) + "」有新回复";
             String body = text == null ? "" : text.trim();
             if (body.isEmpty()) body = "助手有新回复";
-            if (body.length() > 1600) body = body.substring(0, 1600) + "…";
+            if (body.length() > 1500) body = body.substring(0, 1500) + "…";
+            int id = notificationId(false, sid);
+            Intent intent = notificationIntent(sid, "flow", anchorKey);
+            android.app.PendingIntent pi = android.app.PendingIntent.getActivity(this, id, intent,
+                    android.app.PendingIntent.FLAG_UPDATE_CURRENT | android.app.PendingIntent.FLAG_IMMUTABLE);
             android.app.Notification.Builder b = new android.app.Notification.Builder(this, REPLY_CHANNEL_ID);
             b.setSmallIcon(android.R.drawable.stat_notify_chat)
-                    .setColor(0xFF4D6BFE)
+                    .setColor(themeColor(0xFF4D6BFE, 0xFF8B9CFF))
                     .setContentTitle(t)
                     .setContentText(body)
                     .setStyle(new android.app.Notification.BigTextStyle().bigText(body))
-                    .setSubText("新回复")
+                    .setSubText("新回复 · 点击查看原消息")
                     .setAutoCancel(true)
                     .setCategory(android.app.Notification.CATEGORY_MESSAGE)
-                    .setPriority(android.app.Notification.PRIORITY_HIGH)
-                    .setContentIntent(android.app.PendingIntent.getActivity(this, 0,
-                            new Intent(this, MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP),
-                            android.app.PendingIntent.FLAG_UPDATE_CURRENT | android.app.PendingIntent.FLAG_IMMUTABLE));
+                    .setPriority(android.app.Notification.PRIORITY_MAX)
+                    .setVisibility(android.app.Notification.VISIBILITY_PUBLIC)
+                    .setWhen(System.currentTimeMillis())
+                    .setShowWhen(true)
+                    .setOnlyAlertOnce(false)
+                    .setContentIntent(pi);
+            try {
+                b.setSound(android.provider.Settings.System.DEFAULT_NOTIFICATION_URI);
+                b.setVibrate(new long[]{0, 220, 120, 220});
+            } catch (Throwable ignored) {}
             android.app.NotificationManager nm = (android.app.NotificationManager) getSystemService(android.content.Context.NOTIFICATION_SERVICE);
-            if (nm != null) nm.notify(REPLY_NOTIFICATION_ID, b.build());
+            if (nm != null) nm.notify(id, b.build());
+            dlog("reply notify id=" + id + " sid=" + sid);
         } catch (Throwable t) { dlog("reply notification failed: " + t); }
     }
 
@@ -1807,17 +2036,25 @@ public class MainActivity extends Activity {
             updateActiveSession(id);
         }
         @JavascriptInterface
-        public void notifyReply(final String title, final String text) {
-            if (resumed) return;
+        public void notifyReply(final String sessionId, final String title, final String text, final String anchorKey) {
             runOnUiThread(new Runnable() {
                 @Override public void run() {
-                    if (!resumed) showReplyNotification(title, text);
+                    if (!isSessionForeground(sessionId)) showReplyNotification(sessionId, title, text, anchorKey);
                 }
             });
         }
         @JavascriptInterface
-        public void setPendingAction(final String key, final String title, final String text) {
-            updatePendingAction(key, title, text);
+        public void setPendingAction(final String sessionId, final String key, final String title, final String text,
+                                     final String anchorType, final String anchorKey) {
+            updatePendingAction(sessionId, key, title, text, anchorType, anchorKey);
+        }
+        @JavascriptInterface
+        public void markSessionViewed(final String sessionId) {
+            runOnUiThread(new Runnable() {
+                @Override public void run() {
+                    try { cancelSessionNotifications(sessionId); } catch (Throwable t) {}
+                }
+            });
         }
     }
 
@@ -2481,6 +2718,23 @@ public class MainActivity extends Activity {
         }
     }
 
+    void injectNotifyBridge(WebView v) {
+        if (v == null) return;
+        try {
+            java.io.InputStream in = getResources().openRawResource(R.raw.notify_bridge);
+            try {
+                java.io.ByteArrayOutputStream bos = new java.io.ByteArrayOutputStream();
+                byte[] buf = new byte[4096];
+                int n;
+                while ((n = in.read(buf)) > 0) bos.write(buf, 0, n);
+                String js = new String(bos.toByteArray(), "UTF-8");
+                v.evaluateJavascript(js, null);
+            } finally {
+                try { in.close(); } catch (Throwable t) {}
+            }
+        } catch (Throwable t) { dlog("injectNotifyBridge failed: " + t); }
+    }
+
     /** Android notification when the assistant finishes a reply while the app is in the background. */
     void injectReplyNotifier(WebView v) {
         if (v == null) return;
@@ -2568,6 +2822,15 @@ public class MainActivity extends Activity {
             bgPreviewLoadedSession = "";
             bgPreviewLoadedLive = "";
             bgPreviewLastMtime = -1L;
+            if (resumed) {
+                cancelSessionNotifications(v);
+                actionNotifiedKey = "";
+                runOnUiThread(new Runnable() {
+                    @Override public void run() {
+                        try { notifyPendingActionIfNeeded(); } catch (Throwable t) {}
+                    }
+                });
+            }
         }
     }
 
@@ -3302,7 +3565,7 @@ public class MainActivity extends Activity {
                         wsx.setDatabaseEnabled(true);
                         wsx.setSupportMultipleWindows(false);
                         wsx.setJavaScriptCanOpenWindowsAutomatically(true);
-                        wv.setBackgroundColor(Color.WHITE);
+                        wv.setBackgroundColor(themeColor(0xFFFFFFFF, 0xFF151517));
                         wv.setWebViewClient(new WebViewClient() {
                             @Override public boolean shouldOverrideUrlLoading(WebView v, WebResourceRequest req) {
                                 Uri u = req.getUrl();
@@ -3319,16 +3582,16 @@ public class MainActivity extends Activity {
                         });
                                                 LinearLayout lay = new LinearLayout(MainActivity.this);
                         lay.setOrientation(LinearLayout.VERTICAL);
-                        lay.setBackgroundColor(Color.WHITE);
+                        lay.setBackgroundColor(themeColor(0xFFFFFFFF, 0xFF151517));
                         LinearLayout bar = new LinearLayout(MainActivity.this);
                         bar.setOrientation(LinearLayout.HORIZONTAL);
                         bar.setGravity(android.view.Gravity.CENTER_VERTICAL);
-                        bar.setBackgroundColor(0xFFF7F8FA);
+                        bar.setBackgroundColor(themeColor(0xFFF7F8FA, 0xFF1F2228));
                         bar.setPadding(24, 18, 24, 18);
                         TextView backTv = new TextView(MainActivity.this);
                         backTv.setText("‹ 返回");
                         backTv.setTextSize(15);
-                        backTv.setTextColor(0xFF1F2328);
+                        backTv.setTextColor(themeColor(0xFF1F2328, 0xFFE6E8EC));
                         backTv.setPadding(0, 8, 28, 8);
                         backTv.setOnClickListener(new View.OnClickListener() { @Override public void onClick(View v) {
                             try { if (webDialogView != null && webDialogView.canGoBack()) webDialogView.goBack(); else if (webDialog != null) webDialog.dismiss(); } catch (Throwable t) {}
@@ -3337,14 +3600,14 @@ public class MainActivity extends Activity {
                         TextView titleTv = new TextView(MainActivity.this);
                         titleTv.setText("网页");
                         titleTv.setTextSize(15);
-                        titleTv.setTextColor(0xFF1F2328);
+                        titleTv.setTextColor(themeColor(0xFF1F2328, 0xFFE6E8EC));
                         titleTv.setSingleLine(true);
                         titleTv.setEllipsize(android.text.TextUtils.TruncateAt.END);
                         bar.addView(titleTv, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
                         TextView closeTv = new TextView(MainActivity.this);
                         closeTv.setText("✕");
                         closeTv.setTextSize(17);
-                        closeTv.setTextColor(0xFF1F2328);
+                        closeTv.setTextColor(themeColor(0xFF1F2328, 0xFFE6E8EC));
                         closeTv.setPadding(28, 8, 0, 8);
                         closeTv.setOnClickListener(new View.OnClickListener() { @Override public void onClick(View v) { try { if (webDialog != null) webDialog.dismiss(); } catch (Throwable t) {} } });
                         bar.addView(closeTv);
@@ -3840,6 +4103,8 @@ public class MainActivity extends Activity {
             linkTool(binDir, "node", new File(nodeExe));
             linkTool(binDir, "llama-mtmd-cli", new File(nativeDir, "libllama_mtmd_cli.so"));
             linkTool(binDir, "rg", new File(nativeDir, "librg.so"));
+            linkTool(binDir, "ffmpeg", new File(nativeDir, "libffmpeg.so"));
+            linkTool(binDir, "ffprobe", new File(nativeDir, "libffprobe.so"));
             // Git + bash + less come from Termux binaries renamed to lib*.so in the APK and
             // symlinked here so the engine's PATH can run them.
             linkTool(binDir, "bash", new File(nativeDir, "libbash.so"));
@@ -3952,7 +4217,11 @@ public class MainActivity extends Activity {
             cmd.add("--max-old-space-size=2048");
             cmd.add("--network-family-autoselection-attempt-timeout=1500");
             cmd.add(new File(engineDir, "node_modules/@deepseek-ai/dsh/lib/bin.js").getAbsolutePath());
-            cmd.add("--profile"); cmd.add("web"); cmd.add("--no-open"); cmd.add("--port"); cmd.add(String.valueOf(PORT));
+            cmd.add("--profile"); cmd.add("web");
+            File startupOverlay = new File(filesDir, "startup-lite.patch.yml");
+            writeStartupOverlay(filesDir, true);
+            cmd.add("--patch"); cmd.add(startupOverlay.getAbsolutePath());
+            cmd.add("--no-open"); cmd.add("--port"); cmd.add(String.valueOf(PORT));
             if (new File(filesDir, ".lan-access").exists()) {
                 String lan = lanIp();
                 if (lan != null) {
@@ -4008,6 +4277,12 @@ public class MainActivity extends Activity {
                     url = m.group(1);
                     engineAlive = true;
                     writeText(new File(filesDir, "engine-url.txt"), url);
+                    long readyAt = System.currentTimeMillis();
+                    new Thread(new Runnable() { @Override public void run() {
+                        try { Thread.sleep(2500); } catch (InterruptedException ie) { return; }
+                        releaseDeferredPlugins(filesDir);
+                        dlog("deferred plugins released after " + (System.currentTimeMillis() - readyAt) + "ms");
+                    } }, "dsh-lite-release").start();
                     final String u = url;
                     pendingHomeCheck = true;
                     loadEngineUrl(u);
@@ -4133,6 +4408,25 @@ public class MainActivity extends Activity {
             fos.close();
         }
         zis.close();
+    }
+
+    /** One-shot overlay used to boot the UI before MCP plugin servers are spawned. HMR removes it after first paint. */
+    static final String LITE_STARTUP_PATCH = "- id: mcp-memory\n  disabled: true\n"
+            + "- id: mcp-thinking\n  disabled: true\n"
+            + "- id: mcp-adb\n  disabled: true\n"
+            + "- id: mcp-device\n  disabled: true\n"
+            + "- id: mcp-self\n  disabled: true\n"
+            + "- id: mcp-vision\n  disabled: true\n";
+
+    static void writeStartupOverlay(File filesDir, boolean lite) {
+        writeText(new File(filesDir, "startup-lite.patch.yml"), lite ? LITE_STARTUP_PATCH : "[]\n");
+    }
+
+    static void releaseDeferredPlugins(File filesDir) {
+        File f = new File(filesDir, "startup-lite.patch.yml");
+        String cur = readText(f);
+        if (cur != null && cur.trim().equals("[]")) return;
+        writeText(f, "[]\n");
     }
 
     static void writeText(File f, String s) {

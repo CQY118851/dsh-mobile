@@ -3,6 +3,7 @@ package dev.dsh.mobile
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
+import android.app.PendingIntent
 import android.app.Service
 import android.content.BroadcastReceiver
 import android.content.Context
@@ -44,13 +45,9 @@ class EngineService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         createChannel()
+        val auto = intent == null || intent.getBooleanExtra("autoStart", false)
         try {
-            val b = Notification.Builder(this, CHANNEL_ID)
-                .setContentTitle("DSH Mobile")
-                .setContentText("DeepSeek Harness 引擎运行中")
-                .setSmallIcon(android.R.drawable.stat_notify_sync)
-                .setOngoing(true)
-            startForeground(NOTIF_ID, b.build())
+            startForeground(NOTIF_ID, buildEngineNotification(auto && !portOpen(PORT)))
         } catch (t: Throwable) {
         }
         try {
@@ -80,7 +77,6 @@ class EngineService : Service() {
             }
         } catch (t: Throwable) {}
         // intent == null means Android re-created the sticky service after the process was killed: warm the engine again
-        val auto = intent == null || intent.getBooleanExtra("autoStart", false)
         if (auto) {
             Thread({ try { ensureEngine() } catch (t: Throwable) {} }, "dsh-service-engine").start()
         }
@@ -97,12 +93,14 @@ class EngineService : Service() {
         watchdogStarted = true
         Thread({
             while (true) {
-                try { Thread.sleep(20000) } catch (t: Throwable) { return@Thread }
+                try { Thread.sleep(10000) } catch (t: Throwable) { return@Thread }
                 try {
                     ensureOfflineAgent()
-                    if (!portOpen(PORT) && !starting.get() && !restarting) {
+                    val up = portOpen(PORT)
+                    updateForegroundNotification()
+                    if (!up && !starting.get() && !restarting) {
                         val log = File(getExternalFilesDir(null) ?: filesDir, "engine.log")
-                        val fresh = log.exists() && System.currentTimeMillis() - log.lastModified() < 20000
+                        val fresh = log.exists() && System.currentTimeMillis() - log.lastModified() < 15000
                         if (MainActivity.current == null || !fresh) ensureEngine()
                     }
                 } catch (t: Throwable) {}
@@ -162,6 +160,7 @@ class EngineService : Service() {
     fun ensureEngine() {
         if (portOpen(PORT)) return
         if (!starting.compareAndSet(false, true)) return
+        updateForegroundNotification()
         try {
             if (restarting || portOpen(PORT)) return
             val filesDir = filesDir
@@ -171,7 +170,7 @@ class EngineService : Service() {
             val urlF = File(filesDir, "engine-url.txt")
             val saved = readText(urlF)
             if (saved != null && saved.trim().startsWith("http://") && saved.contains(":$PORT/") && portOpen(PORT)) return
-            if (log.exists() && System.currentTimeMillis() - log.lastModified() < 12000) return // the activity is probably starting it
+            if (log.exists() && System.currentTimeMillis() - log.lastModified() < 4000) return // the activity is probably starting it
             val engineDir = File(filesDir, "engine")
             if (!File(engineDir, "node_modules/@deepseek-ai/dsh/lib/bin.js").exists()) return
                 // Invalidate the previous engine generation before spawning. Otherwise a reader that
@@ -220,7 +219,11 @@ class EngineService : Service() {
                 cmd.add("--max-old-space-size=2048")
                 cmd.add("--network-family-autoselection-attempt-timeout=1500")
                 cmd.add(File(engineDir, "node_modules/@deepseek-ai/dsh/lib/bin.js").absolutePath)
-                cmd.add("--profile"); cmd.add("web"); cmd.add("--no-open"); cmd.add("--port"); cmd.add(PORT.toString())
+                cmd.add("--profile"); cmd.add("web")
+                val startupOverlay = File(filesDir, "startup-lite.patch.yml")
+                MainActivity.writeStartupOverlay(filesDir, true)
+                cmd.add("--patch"); cmd.add(startupOverlay.absolutePath)
+                cmd.add("--no-open"); cmd.add("--port"); cmd.add(PORT.toString())
                 if (File(filesDir, ".lan-access").exists()) {
                     val lan = lanIp()
                     if (lan != null) {
@@ -258,22 +261,84 @@ class EngineService : Service() {
                 env["GIT_TERMINAL_PROMPT"] = "0"
                 env["GIT_SSL_CAINFO"] = File(filesDir, "certs/android-ca.pem").absolutePath
                 env["NODE_COMPILE_CACHE"] = cc.absolutePath
+                val startMs = System.currentTimeMillis()
                 val p = pb.start()
                 appendLine(log, "=== service engine started ===")
                 val r = BufferedReader(InputStreamReader(p.inputStream, StandardCharsets.UTF_8))
                 val pat = Pattern.compile("dsh web: (http://\\S+)")
-                var line: String?
-                while (true) {
-                    line = r.readLine() ?: break
-                    appendLine(log, line)
-                    val m = pat.matcher(line)
-                    if (m.find()) writeText(urlF, m.group(1))
+                Thread({
+                    try {
+                        while (true) {
+                            val line = r.readLine() ?: break
+                            appendLine(log, line)
+                            val m = pat.matcher(line)
+                            if (m.find()) {
+                                writeText(urlF, m.group(1))
+                                updateForegroundNotification()
+                            }
+                        }
+                    } catch (t: Throwable) {
+                    }
+                    try { p.waitFor() } catch (t: Throwable) {}
+                    appendLine(log, "=== service engine exited ===")
+                    updateForegroundNotification()
+                }, "dsh-service-engine-log").apply { isDaemon = true }.start()
+                // Do not hold `starting` for the whole engine lifetime: if the process stays alive
+                // but never opens its port, release the flag after 30s so the watchdog can recover.
+                var up = false
+                for (i in 0 until 60) {
+                    if (portOpen(PORT)) { up = true; break }
+                    if (!p.isAlive) break
+                    try { Thread.sleep(500) } catch (t: Throwable) { break }
                 }
-                try { p.waitFor() } catch (t: Throwable) {}
-                appendLine(log, "=== service engine exited ===")
+                if (up) {
+                    appendLine(log, "=== service engine ready in " + (System.currentTimeMillis() - startMs) + "ms ===")
+                    // Plugins such as MCP tool servers are loaded through an overlay. Once the UI
+                    // listener is up, switch the overlay to an empty list so HMR can hot-load them.
+                    Thread({
+                        try { Thread.sleep(2500) } catch (t: Throwable) { return@Thread }
+                        MainActivity.writeStartupOverlay(filesDir, false)
+                        appendLine(log, "=== deferred plugins released ===")
+                    }, "dsh-lite-release").apply { isDaemon = true }.start()
+                }
+                if (!up && p.isAlive) {
+                    try { p.destroy() } catch (t: Throwable) {}
+                    appendLine(log, "=== service engine start timed out, killed ===")
+                }
         } catch (t: Throwable) {
         } finally {
             starting.set(false)
+            updateForegroundNotification()
+        }
+    }
+
+    private fun buildEngineNotification(startingNow: Boolean): Notification {
+        val up = portOpen(PORT)
+        val text = when {
+            up -> "DeepSeek Harness 已就绪"
+            startingNow || starting.get() -> "正在启动本地引擎…"
+            else -> "本地引擎未运行，点按打开并启动"
+        }
+        val pi = PendingIntent.getActivity(
+            this, 0,
+            Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        val b = Notification.Builder(this, CHANNEL_ID)
+            .setContentTitle("DSH Mobile")
+            .setContentText(text)
+            .setSmallIcon(android.R.drawable.stat_notify_sync)
+            .setContentIntent(pi)
+            .setOnlyAlertOnce(true)
+            .setOngoing(true)
+        return b.build()
+    }
+
+    private fun updateForegroundNotification() {
+        try {
+            val nm = getSystemService(NOTIFICATION_SERVICE) as? NotificationManager ?: return
+            nm.notify(NOTIF_ID, buildEngineNotification(false))
+        } catch (t: Throwable) {
         }
     }
 

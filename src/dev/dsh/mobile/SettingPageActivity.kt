@@ -34,6 +34,7 @@ class SettingPageActivity : Activity() {
 
     override fun onCreate(b: Bundle?) {
         super.onCreate(b)
+        Ui.applyTheme(this)
         val page = intent?.getStringExtra("page") ?: ""
         pageKey = page
         val root = FrameLayout(this)
@@ -592,7 +593,7 @@ class SettingPageActivity : Activity() {
         section("引擎工具")
         val out = TextView(this)
         out.setTextSize(12f)
-        out.setTextColor(0xFF555A60.toInt())
+        out.setTextColor(Ui.TEXT2)
         out.setPadding(Ui.dp(this, 4), Ui.dp(this, 8), Ui.dp(this, 4), Ui.dp(this, 8))
         out.setTextIsSelectable(true)
         if ("1" == intent?.getStringExtra("show")) body!!.addView(out)

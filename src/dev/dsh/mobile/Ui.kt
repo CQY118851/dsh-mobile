@@ -1,6 +1,7 @@
 package dev.dsh.mobile
 
 import android.app.Activity
+import android.content.res.Configuration
 import android.graphics.drawable.GradientDrawable
 import android.os.Build
 import android.view.Gravity
@@ -19,20 +20,81 @@ import android.widget.Toast
  * Every native page should build its views through Ui so the style stays consistent.
  */
 object Ui {
-    const val BG = 0xFFFFFFFF.toInt()
-    const val TEXT = 0xFF111111.toInt()
-    const val ROW_TITLE = 0xFF1F2328.toInt()
-    const val TEXT2 = 0xFF6B7178.toInt()
-    const val CAPTION = 0xFF8A8F98.toInt()
-    const val SECTION = 0xFF9AA0A8.toInt()
-    const val CHEVRON = 0xFFC0C4CA.toInt()
-    const val DIVIDER = 0xFFF1F2F4.toInt()
-    const val BTN_BG = 0xFFF4F5F7.toInt()
-    const val FIELD_BG = 0xFFF7F8FA.toInt()
-    const val FIELD_STROKE = 0xFFE8EAED.toInt()
-    const val ACCENT = 0xFF4D6BFE.toInt()
-    const val ACCENT_BG = 0xFFE9EDFF.toInt()
-    const val CHEVRON_ROW = 0xFFB4B4B4.toInt()
+    var dark: Boolean = false
+        private set
+    var BG = 0xFFFFFFFF.toInt()
+        private set
+    var TEXT = 0xFF111111.toInt()
+        private set
+    var ROW_TITLE = 0xFF1F2328.toInt()
+        private set
+    var TEXT2 = 0xFF6B7178.toInt()
+        private set
+    var CAPTION = 0xFF8A8F98.toInt()
+        private set
+    var SECTION = 0xFF9AA0A8.toInt()
+        private set
+    var CHEVRON = 0xFFC0C4CA.toInt()
+        private set
+    var DIVIDER = 0xFFF1F2F4.toInt()
+        private set
+    var BTN_BG = 0xFFF4F5F7.toInt()
+        private set
+    var FIELD_BG = 0xFFF7F8FA.toInt()
+        private set
+    var FIELD_STROKE = 0xFFE8EAED.toInt()
+        private set
+    var ACCENT = 0xFF4D6BFE.toInt()
+        private set
+    var ACCENT_BG = 0xFFE9EDFF.toInt()
+        private set
+    var CHEVRON_ROW = 0xFFB4B4B4.toInt()
+        private set
+    var CARD = 0xFFFFFFFF.toInt()
+        private set
+    var CARD_STROKE = 0xFFE8EAED.toInt()
+        private set
+
+    /** Load the palette for the current system light/dark configuration. Call before building any view. */
+    fun applyTheme(a: Activity) {
+        val night = (a.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
+        dark = night
+        if (night) {
+            BG = 0xFF151517.toInt()
+            TEXT = 0xFFF2F3F5.toInt()
+            ROW_TITLE = 0xFFE8EAED.toInt()
+            TEXT2 = 0xFFB0B5BD.toInt()
+            CAPTION = 0xFF8A8F98.toInt()
+            SECTION = 0xFF8A8F98.toInt()
+            CHEVRON = 0xFF5A6068.toInt()
+            DIVIDER = 0xFF2A2D33.toInt()
+            BTN_BG = 0xFF24272D.toInt()
+            FIELD_BG = 0xFF1C1F24.toInt()
+            FIELD_STROKE = 0xFF343840.toInt()
+            ACCENT = 0xFF7E93FF.toInt()
+            ACCENT_BG = 0xFF232B4A.toInt()
+            CHEVRON_ROW = 0xFF6B7178.toInt()
+            CARD = 0xFF1F2228.toInt()
+            CARD_STROKE = 0xFF2E3238.toInt()
+        } else {
+            BG = 0xFFFFFFFF.toInt()
+            TEXT = 0xFF111111.toInt()
+            ROW_TITLE = 0xFF1F2328.toInt()
+            TEXT2 = 0xFF6B7178.toInt()
+            CAPTION = 0xFF8A8F98.toInt()
+            SECTION = 0xFF9AA0A8.toInt()
+            CHEVRON = 0xFFC0C4CA.toInt()
+            DIVIDER = 0xFFF1F2F4.toInt()
+            BTN_BG = 0xFFF4F5F7.toInt()
+            FIELD_BG = 0xFFF7F8FA.toInt()
+            FIELD_STROKE = 0xFFE8EAED.toInt()
+            ACCENT = 0xFF4D6BFE.toInt()
+            ACCENT_BG = 0xFFE9EDFF.toInt()
+            CHEVRON_ROW = 0xFFB4B4B4.toInt()
+            CARD = 0xFFFFFFFF.toInt()
+            CARD_STROKE = 0xFFE8EAED.toInt()
+        }
+    }
 
     fun dp(a: Activity, v: Int): Int = (v * a.resources.displayMetrics.density).toInt()
 
@@ -46,6 +108,7 @@ object Ui {
 
     /** Edge-to-edge system bar insets + dark icons on light background (apply on the root view). */
     fun systemBars(a: Activity, root: View) {
+        applyTheme(a)
         root.setOnApplyWindowInsetsListener { v, insets ->
             if (Build.VERSION.SDK_INT >= 35) {
                 val i = insets.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout())
@@ -54,11 +117,16 @@ object Ui {
             insets
         }
         try {
+            if (Build.VERSION.SDK_INT < 35) {
+                a.window.statusBarColor = BG
+                a.window.navigationBarColor = BG
+            }
             if (Build.VERSION.SDK_INT >= 30) {
                 val c = a.window.insetsController
+                val light = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS or WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS
                 c?.setSystemBarsAppearance(
-                    WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS or WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS,
-                    WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS or WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS
+                    if (dark) 0 else light,
+                    light
                 )
             }
         } catch (t: Throwable) {

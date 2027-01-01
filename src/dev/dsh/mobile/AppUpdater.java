@@ -199,7 +199,16 @@ public class AppUpdater {
             UpdateInfo u = parseManifest(fetchText(MANIFEST_URL, "application/octet-stream"));
             u.assetUrl = RELEASE_BASE + u.asset;
             return u;
-        } catch (Throwable directError) {
+        } catch (Exception directError) {
+            for (String prefix : BUILTIN_MIRROR_PREFIXES) {
+                try {
+                    UpdateInfo u = parseManifest(fetchText(prefix + MANIFEST_URL, "application/octet-stream"));
+                    u.assetUrl = RELEASE_BASE + u.asset;
+                    return u;
+                } catch (Exception mirrorError) {
+                    directError = mirrorError;
+                }
+            }
             throw directError;
         }
     }
