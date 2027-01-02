@@ -2098,6 +2098,12 @@ public class MainActivity extends Activity {
             } });
         }
         @JavascriptInterface
+        public void openSystemPromptSettings() {
+            runOnUiThread(new Runnable() { @Override public void run() {
+                try { startActivity(new Intent(MainActivity.this, SettingPageActivity.class).putExtra("page", "prompt")); } catch (Throwable t) {}
+            } });
+        }
+        @JavascriptInterface
         public void tapRightTool(final String kind) {
             runOnUiThread(new Runnable() { @Override public void run() { try { MainActivity.this.tapTool(kind); } catch (Throwable t) {} } });
         }

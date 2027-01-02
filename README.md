@@ -62,6 +62,7 @@ Android 10+ 的 W^X 限制不允许 App 执行私有数据目录（`files/`）�
 - 会话模式（设置 → 会话模式）：内置 4 个 + 自定义模式（如 考公答题 / 命理分析 / HiFi 选耳机），选择后把模式提示词写入系统提示词 personaPrefix 并重启引擎；点首页「标准模式」弹出可滑动选择列表。
 - 设置：统一使用 `Ui.kt` 设计系统（白底、行分隔、线性图标、16sp 标题、12sp 说明）；官方设置（账号/模型/用量/插件）合并到一页。
 - 设置（2026-12-31 起）：点击账号菜单里的「设置」直接进入**官方 DSH 设置界面**，手机竖屏使用「列表 → 详情」两级页面，自动返回上方工具栏；插件注册的「桌宠配置 / 费用 / bili 设置」等设置页与官方设置一起显示。旧的 `SettingsActivity / SettingPageActivity` 保留作原生能力兜底入口。
+- 系统提示词入口（1.0.10 起）：官方设置列表底部新增「系统提示词」，打开原生编辑页，用户可自行查看/修改 `cordis.patch.yml` 的 `personaPrefix`，保存时自动备份并重启引擎生效。
 - ADB 桥与 Termux 设置：官方设置列表底部新增「ADB 桥」「Termux」入口。ADB 桥页显示无线调试/内嵌 ADB/Shizuku/设备桥状态，可一键测试内嵌 ADB 并打开开发者选项；Termux 页可查看安装和执行状态、输入命令并执行、打开 Termux。两个页面统一使用原生 DSH Mobile 风格，不依赖 Shizuku，Termux 命令走本地 ADB `run-as com.termux`。
 - 底部插件栏：注入 CSS 把对话输入框下方的插件统计（轮次、Token、费用、上下文占用等）排成**连续文档流**：字号统一、按顺序挨个排、排不下自动换行；统计/费用/上下文点击弹层保留原功能。
 - 文件夹显示：官方「在文件夹显示 / 显示文件位置」在 Android 上通过引擎权限补丁（`dsh-native-command`、`dsh-host-open-in-app`）转发到 App 设备桥 `/open-folder`，前台用手机自带「文件管理」（荣耀文件管理器）打开；公共目录直达真实路径，App 私有工作区按需同步镜像到 `Android/data/dev.dsh.mobile/files/workspace-mirror/` 后用文件管理打开（跳过 `.git`、`node_modules` 等依赖目录，单次最多 1500 个文件 / 200MB；仅镜像查看，文件管理里的修改不会回写工作区），文件管理器不可用或镜像失败时才回退系统文件选择器。不占后台虚拟屏、不消耗模型 Token。
@@ -69,7 +70,7 @@ Android 10+ 的 W^X 限制不允许 App 执行私有数据目录（`files/`）�
 - 回复与操作提醒（2027-01-02 起）：助手每轮回复完成后，只要该回复不在当前前台查看的对话中，就通过高优先级 Android 通知「对话回复提醒」弹出提醒；提问/确认/审批卡片出现时立即走「需要你操作」通知（当前前台对话内也不会漏）。通知标题带对话名，点击通知回到 App 并自动切换到对应对话、滚动定位到该条回复或问题卡片；离开对话或问题被回答后自动取消通知。Honor MagicOS 默认把新通知类别的「横幅通知」关掉，需要在系统「通知管理 → DSH Mobile → 对话回复提醒 / 需要操作提醒 → 提醒方式」里手动勾选「横幅通知」，否则只会进通知中心和锁屏。
 - 深色模式（2027-01-02 起）：原生界面跟随系统深浅色切换（状态栏、设置页、ADB/Termux 页、后台屏小窗与接管页）；Web UI 注入跟随系统的主题与配色，关闭硬编码的浅色强制。
 - 启动优化（2027-01-02 起）：修复 `--patch` 参数顺序（必须在 `--profile web` 之后、`--no-open` 之前），首屏加载时延迟启动非必需 MCP 服务，`视频模式`与语音输入等 bundle 按需加载，平板实测引擎启动后页面与 MCP 在约 6 秒内就绪。
-- 系统提示词可编辑（写 cordis.patch.yml 的 personaPrefix 并自动备份）；配置导出/导入；会话模式、思考显示（展开思考 / 中文思考）。
+- 系统提示词可编辑（写 cordis.patch.yml 的 personaPrefix 并自动备份，官方设置「系统提示词」入口）；配置导出/导入；会话模式、思考显示（展开思考 / 中文思考）。
 - 设备能力：内嵌无线 ADB（基于 adb 配对密钥，经 adb-cli.mjs，**优先使用**）、Shizuku 仅作可选回退、无障碍服务、Termux run-as、虚拟屏（VirtualScreenRunner）、局域网访问开关。
 - 终端工具链：App 内 `bash` / `git` / `less` 可直接使用（`git init/commit/clone https` 已验证）；git 全局身份、HTTPS CA、credential.helper=store 已配置，可读写 GitHub 仓库。
 - 自改造端口：`self-bridge` 在 127.0.0.1:38473 提供本机 HTTP + MCP（`mcp__self__self_info/self_exec/self_read/self_write/self_list/self_restart_engine`），可用 App uid 的 bash 随时改配置、改源码、改引擎、构建并安装自己；`node ~/self.mjs ...` 为命令行客户端。
@@ -99,21 +100,21 @@ App 端固定读取最新 Release 里的两个资产：
 
 ```json
 {
-  "versionCode": 10,
-  "versionName": "1.0.9",
+  "versionCode": 13,
+  "versionName": "1.0.10",
   "asset": "DSH-Mobile.apk",
   "sha256": "<64 位小写 SHA-256>",
   "notes": "更新说明",
   "mirrors": [
-    "https://gh-proxy.com/https://github.com/CQY118851/dsh-mobile/releases/download/v1.0.9/DSH-Mobile.apk"
+    "https://gh-proxy.com/https://github.com/CQY118851/dsh-mobile/releases/download/v1.0.10/DSH-Mobile.apk"
   ]
 }
 ```
 
-- `DSH-Mobile.apk`：`AndroidManifest.xml` 的 `versionCode` 必须等于 `update.json` 的 `versionCode`（当前版本为 `12` / `1.0.9`）。
+- `DSH-Mobile.apk`：`AndroidManifest.xml` 的 `versionCode` 必须等于 `update.json` 的 `versionCode`（当前版本为 `13` / `1.0.10`）。
 - `mirrors` 可选，最多 6 个 HTTPS 地址；不提供时 App 会自动拼 `gh-proxy.com`、`gh-proxy.org` 镜像地址并保留 GitHub API 资产地址作为回退。
 
-发布步骤：构建 `build/app-signed.apk` → 复制为 `DSH-Mobile.apk` 并计算 `sha256sum` → 写入 `update.json`（可加 `mirrors`）→ 在 GitHub 创建 Release（tag 例如 `v1.0.9`，Assets 上传这两个文件）→ 手机/平板打开「设置 → 软件更新」检查并安装。首次安装需要允许 DSH Mobile「安装未知应用」。更新安装通过自定义 `ApkFileProvider`（`dev.dsh.mobile.apk`）授予系统安装器临时读取权限，无需外部存储权限，也不会清空 App 数据。
+发布步骤：构建 `build/app-signed.apk` → 复制为 `DSH-Mobile.apk` 并计算 `sha256sum` → 写入 `update.json`（可加 `mirrors`）→ 在 GitHub 创建 Release（tag 例如 `v1.0.10`，Assets 上传这两个文件）→ 手机/平板打开「设置 → 软件更新」检查并安装。首次安装需要允许 DSH Mobile「安装未知应用」。更新安装通过自定义 `ApkFileProvider`（`dev.dsh.mobile.apk`）授予系统安装器临时读取权限，无需外部存储权限，也不会清空 App 数据。
 
 ## 更新记录（2027-01-02）
 
@@ -124,6 +125,7 @@ App 端固定读取最新 Release 里的两个资产：
 - 应用更新补充：`update.json` 获取增加 gh-proxy 镜像回退，保持后台下载 + 通知安装流程。
 - 增设「系统跟随」深色/浅色修复与「在文件夹显示」荣耀文件管理直开（工作区镜像）在 `1.0.7` 之后正式随 `1.0.8` 发布。
 - `1.0.9` 修复语音输入：应用申请录音权限并经 `onPermissionRequest` 授权给 WebView，清单加入 `RECORD_AUDIO` 与 `MODIFY_AUDIO_SETTINGS`；打开设置/模态框时自动隐藏后台屏悬浮小窗，回到对话后再显示。
+- `1.0.10` 官方设置列表恢复「系统提示词」入口：用户可在原生编辑页自行修改 personaPrefix，保存自动备份并重启引擎生效。
 
 ## 更新记录（2026-12-31）
 

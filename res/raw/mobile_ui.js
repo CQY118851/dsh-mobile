@@ -153,6 +153,11 @@
               if(window.DSHMobile&&window.DSHMobile.openTermuxSettings) window.DSHMobile.openTermuxSettings();
               else alert('\u5f53\u524d\u7248\u672c\u4e0d\u652f\u6301 Termux \u8bbe\u7f6e');
             }},
+          {attr:'data-dshm-prompt-cell',label:'\u7cfb\u7edf\u63d0\u793a\u8bcd',icon:'<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 20h4l11-11-4-4L4 16v4Z"/><path d="m13.5 6.5 4 4"/></svg>',
+            run:function(){
+              if(window.DSHMobile&&window.DSHMobile.openSystemPromptSettings) window.DSHMobile.openSystemPromptSettings();
+              else alert('\u5f53\u524d\u7248\u672c\u4e0d\u652f\u6301\u7cfb\u7edf\u63d0\u793a\u8bcd\u8bbe\u7f6e');
+            }},
           {attr:'data-dshm-update-cell',label:'\u8f6f\u4ef6\u66f4\u65b0',icon:'<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg>',
             run:function(){
               if(window.DSHMobile&&window.DSHMobile.checkForUpdate) window.DSHMobile.checkForUpdate();
