@@ -100,20 +100,20 @@ App 端固定读取最新 Release 里的两个资产：
 ```json
 {
   "versionCode": 10,
-  "versionName": "1.0.8",
+  "versionName": "1.0.9",
   "asset": "DSH-Mobile.apk",
   "sha256": "<64 位小写 SHA-256>",
   "notes": "更新说明",
   "mirrors": [
-    "https://gh-proxy.com/https://github.com/CQY118851/dsh-mobile/releases/download/v1.0.8/DSH-Mobile.apk"
+    "https://gh-proxy.com/https://github.com/CQY118851/dsh-mobile/releases/download/v1.0.9/DSH-Mobile.apk"
   ]
 }
 ```
 
-- `DSH-Mobile.apk`：`AndroidManifest.xml` 的 `versionCode` 必须等于 `update.json` 的 `versionCode`（当前版本为 `10` / `1.0.8`）。
+- `DSH-Mobile.apk`：`AndroidManifest.xml` 的 `versionCode` 必须等于 `update.json` 的 `versionCode`（当前版本为 `12` / `1.0.9`）。
 - `mirrors` 可选，最多 6 个 HTTPS 地址；不提供时 App 会自动拼 `gh-proxy.com`、`gh-proxy.org` 镜像地址并保留 GitHub API 资产地址作为回退。
 
-发布步骤：构建 `build/app-signed.apk` → 复制为 `DSH-Mobile.apk` 并计算 `sha256sum` → 写入 `update.json`（可加 `mirrors`）→ 在 GitHub 创建 Release（tag 例如 `v1.0.8`，Assets 上传这两个文件）→ 手机/平板打开「设置 → 软件更新」检查并安装。首次安装需要允许 DSH Mobile「安装未知应用」。更新安装通过自定义 `ApkFileProvider`（`dev.dsh.mobile.apk`）授予系统安装器临时读取权限，无需外部存储权限，也不会清空 App 数据。
+发布步骤：构建 `build/app-signed.apk` → 复制为 `DSH-Mobile.apk` 并计算 `sha256sum` → 写入 `update.json`（可加 `mirrors`）→ 在 GitHub 创建 Release（tag 例如 `v1.0.9`，Assets 上传这两个文件）→ 手机/平板打开「设置 → 软件更新」检查并安装。首次安装需要允许 DSH Mobile「安装未知应用」。更新安装通过自定义 `ApkFileProvider`（`dev.dsh.mobile.apk`）授予系统安装器临时读取权限，无需外部存储权限，也不会清空 App 数据。
 
 ## 更新记录（2027-01-02）
 
@@ -123,6 +123,7 @@ App 端固定读取最新 Release 里的两个资产：
 - 新增「视频模式」插件与本地 ffmpeg/ffprobe 打包（支持抖音/B 站/YouTube 解析、旁白转写），语音输入接入 DeepSeek/SenseVoice；设置中新增相关插件设置入口。
 - 应用更新补充：`update.json` 获取增加 gh-proxy 镜像回退，保持后台下载 + 通知安装流程。
 - 增设「系统跟随」深色/浅色修复与「在文件夹显示」荣耀文件管理直开（工作区镜像）在 `1.0.7` 之后正式随 `1.0.8` 发布。
+- `1.0.9` 修复语音输入：应用申请录音权限并经 `onPermissionRequest` 授权给 WebView，清单加入 `RECORD_AUDIO` 与 `MODIFY_AUDIO_SETTINGS`；打开设置/模态框时自动隐藏后台屏悬浮小窗，回到对话后再显示。
 
 ## 更新记录（2026-12-31）
 

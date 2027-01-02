@@ -8,6 +8,7 @@ import android.content.ComponentName;
 import android.content.ContentValues;
 import android.content.DialogInterface;
 import android.content.Intent;
+import android.content.pm.PackageManager;
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.Color;
@@ -29,6 +30,7 @@ import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
 import android.webkit.JavascriptInterface;
+import android.webkit.PermissionRequest;
 import android.webkit.MimeTypeMap;
 import android.widget.AdapterView;
 import android.widget.ArrayAdapter;
@@ -78,6 +80,7 @@ public class MainActivity extends Activity {
     static final int PORT = 38471;
     static final int REQ_FILE = 1001;
     static final int REQ_CAMERA = 1002;
+    static final int REQ_AUDIO_CAPTURE = 1007;
     static MainActivity current = null;
     static final String REPLY_CHANNEL_ID = "dsh_reply_v3";
     static final int REPLY_NOTIFICATION_ID = 7302;
@@ -160,6 +163,8 @@ public class MainActivity extends Activity {
     volatile String activeSessionId = "";
     volatile String bgPreviewLoadedSession = "";
     volatile String bgPreviewLoadedLive = "";
+    volatile boolean bgPreviewBlocked = false;
+    PermissionRequest pendingWebPermission;
 
     void dlog(String s) {
         try { appendLine(new File(getExternalFilesDir(null), "webview-debug.log"), s); } catch (Throwable t) {}
@@ -332,6 +337,73 @@ public class MainActivity extends Activity {
         } catch (Throwable t) {}
     }
 
+    void handleWebPermissionRequest(final PermissionRequest request) {
+        if (request == null) return;
+        try {
+            String[] resources = request.getResources();
+            final java.util.ArrayList<String> audio = new java.util.ArrayList<>();
+            if (resources != null) {
+                for (String r : resources) {
+                    if (PermissionRequest.RESOURCE_AUDIO_CAPTURE.equals(r)) audio.add(r);
+                }
+            }
+            if (audio.isEmpty()) {
+                runOnUiThread(new Runnable() { @Override public void run() { try { request.deny(); } catch (Throwable t) {} } });
+                return;
+            }
+            if (checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+                runOnUiThread(new Runnable() {
+                    @Override public void run() {
+                        try { request.grant(audio.toArray(new String[0])); } catch (Throwable t) {}
+                    }
+                });
+            } else {
+                runOnUiThread(new Runnable() {
+                    @Override public void run() {
+                        try {
+                            if (pendingWebPermission != null) {
+                                try { pendingWebPermission.deny(); } catch (Throwable ignored) {}
+                            }
+                            pendingWebPermission = request;
+                            requestPermissions(new String[]{android.Manifest.permission.RECORD_AUDIO}, REQ_AUDIO_CAPTURE);
+                        } catch (Throwable t) {
+                            try { request.deny(); } catch (Throwable ignored) {}
+                        }
+                    }
+                });
+            }
+        } catch (Throwable t) {
+            try { request.deny(); } catch (Throwable ignored) {}
+        }
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+        if (requestCode == REQ_AUDIO_CAPTURE && pendingWebPermission != null) {
+            boolean granted = grantResults != null && grantResults.length > 0
+                    && grantResults[0] == PackageManager.PERMISSION_GRANTED;
+            final PermissionRequest req = pendingWebPermission;
+            pendingWebPermission = null;
+            try {
+                if (granted) req.grant(new String[]{PermissionRequest.RESOURCE_AUDIO_CAPTURE});
+                else req.deny();
+            } catch (Throwable t) {}
+        }
+    }
+
+    void setBgPreviewBlocked(final boolean blocked) {
+        bgPreviewBlocked = blocked;
+        if (blocked) {
+            bgPreviewLastMtime = -1L;
+            runOnUiThread(new Runnable() {
+                @Override public void run() {
+                    try { if (bgPreviewPanel != null) bgPreviewPanel.setVisibility(View.GONE); } catch (Throwable t) {}
+                }
+            });
+        }
+    }
+
     void stopBgPreviewPolling() {
         bgPreviewPolling = false;
         try { if (bgPreviewHandler != null) bgPreviewHandler.removeCallbacks(bgPreviewPoll); } catch (Throwable t) {}
@@ -354,7 +426,7 @@ public class MainActivity extends Activity {
                 File f = live.isEmpty() ? null : new File(live);
                 long now = System.currentTimeMillis();
                 boolean fresh = f != null && f.exists() && now - f.lastModified() < 6000;
-                if (fresh) {
+                if (fresh && !bgPreviewBlocked) {
                     final long lm = f.lastModified();
                     if (lm != bgPreviewLastMtime && !bgPreviewDecodeBusy
                             && bgPreviewDecode != null && bgPreviewImage != null) {
@@ -379,7 +451,8 @@ public class MainActivity extends Activity {
                                                 bgPreviewDecodeBusy = false;
                                                 boolean stale = !bgPreviewPolling
                                                         || !wantSid.equals(activeSessionId)
-                                                        || !wantLive.equals(bgPreviewLoadedLive);
+                                                        || !wantLive.equals(bgPreviewLoadedLive)
+                                                        || bgPreviewBlocked;
                                                 if (stale) {
                                                     if (done != null) done.recycle();
                                                     return;
@@ -535,6 +608,7 @@ public class MainActivity extends Activity {
         actionNotifiedKey = "";
         notifyPendingActionIfNeeded();
         stopBgPreviewPolling();
+        try { if (bgPreviewPanel != null) bgPreviewPanel.setVisibility(View.GONE); } catch (Throwable t) {}
     }
 
     @Override
@@ -633,6 +707,14 @@ public class MainActivity extends Activity {
             }
         });
         web.setWebChromeClient(new WebChromeClient() {
+            @Override
+            public void onPermissionRequest(final PermissionRequest request) {
+                handleWebPermissionRequest(request);
+            }
+            @Override
+            public void onPermissionRequestCanceled(PermissionRequest request) {
+                if (pendingWebPermission == request) pendingWebPermission = null;
+            }
             @Override
             public boolean onConsoleMessage(android.webkit.ConsoleMessage cm) {
                 dlog("console: " + cm.message() + " @" + cm.lineNumber());
@@ -2036,6 +2118,10 @@ public class MainActivity extends Activity {
             updateActiveSession(id);
         }
         @JavascriptInterface
+        public void setBgPreviewBlocked(final boolean blocked) {
+            MainActivity.this.setBgPreviewBlocked(blocked);
+        }
+        @JavascriptInterface
         public void notifyReply(final String sessionId, final String title, final String text, final String anchorKey) {
             runOnUiThread(new Runnable() {
                 @Override public void run() {
@@ -2359,7 +2445,10 @@ public class MainActivity extends Activity {
         if (v == null) return;
         String js = "(function(){"
                 + "if(window.__dshSessionReporterTimer){clearInterval(window.__dshSessionReporterTimer);window.__dshSessionReporterTimer=null;}"
-                + "var last=null,misses=0;"
+                + "var last=null,misses=0,lastBlocked=null;"
+                + "function shown(el){try{var r=el.getBoundingClientRect();var s=getComputedStyle(el);return s.display!=='none'&&s.visibility!=='hidden'&&r.width>0&&r.height>0;}catch(e){return false;}}"
+                + "function anyShown(sel){try{var es=document.querySelectorAll(sel);for(var i=0;i<es.length;i++){if(shown(es[i]))return true;}}catch(e){}return false;}"
+                + "function blocked(){try{if(anyShown('[data-shortcut-modal]'))return true;if(anyShown('[role=\"dialog\"][aria-modal=\"true\"]'))return true;var cs=document.querySelectorAll('[data-conversation-session]');if(cs.length===0)return true;for(var i=0;i<cs.length;i++){if(shown(cs[i]))return false;}return true;}catch(e){return false;}}"
                 + "function findId(){"
                 + "var cs=document.querySelectorAll('[data-conversation-session]');var fallback='';"
                 + "for(var c=0;c<cs.length;c++){try{var sid=cs[c].getAttribute('data-conversation-session');if(!sid)continue;if(!fallback)fallback=sid;var cr=cs[c].getBoundingClientRect();if(cr.width>0&&cr.height>0&&cr.right>0&&cr.left<window.innerWidth&&cr.bottom>0&&cr.top<window.innerHeight)return sid;}catch(e){}}"
@@ -2368,6 +2457,7 @@ public class MainActivity extends Activity {
                 + "return fallback;}"
                 + "function tick(){var id=findId();if(id){misses=0;if(id!==last){last=id;try{window.DSHMobile.setActiveSession(id);}catch(e){}}}"
                 + "else if(++misses>=3&&last!==''){last='';try{window.DSHMobile.setActiveSession('');}catch(e){}}"
+                + "try{var b=blocked();if(b!==lastBlocked){lastBlocked=b;window.DSHMobile.setBgPreviewBlocked(b);}}catch(e){}"
                 + "}"
                 + "tick();window.__dshSessionReporterTimer=setInterval(tick,800);"
                 + "})();";
